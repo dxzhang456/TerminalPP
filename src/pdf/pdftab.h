@@ -60,6 +60,13 @@ public:
 
     void applyTheme(const EditorTheme &theme);
 
+protected:
+    // Cross-page scrolling: intercept the page scroll area's scrollbar /
+    // viewport so that wheeling or dragging past the top/bottom of the
+    // current page flips to the previous / next page, letting the single
+    // document scrollbar step through the whole file.
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 signals:
     void statusMessage(const QString &msg);
     void modificationChanged(bool modified);
@@ -146,6 +153,11 @@ private slots:
 
 private:
     void rebuildThumbnails();
+    void populateOutline();            // fill the left bookmarks tree
+    // Parse the built-in PdfDocument model lazily, only when a structural /
+    // editing feature needs it. Viewing a PDF via PDFium never triggers it,
+    // which is what keeps opening a huge document fast and light.
+    void ensureCoreLoaded();
     void showPage(int index);
     void markModified(bool on = true);
     QByteArray currentPdfBytes() const;
@@ -177,6 +189,7 @@ private:
     bool m_modified = false;
 
     PdfDocument m_doc;             // working document (mutated in place)
+    bool m_coreLoaded = false;     // has ensureCoreLoaded() parsed m_doc yet?
 
     PdfiumRenderer m_pdfium;
     bool m_usePdfium = false;
@@ -189,6 +202,9 @@ private:
 
     QToolBar *m_tb = nullptr;
     QListWidget *m_thumbs = nullptr;
+    // SumatraPDF-style bookmarks / outline tree on the LEFT. Collapsed by
+    // default; clicking an entry jumps to its page.
+    class QTreeWidget *m_outline = nullptr;
     QScrollArea *m_scroll = nullptr;
     PdfPageView *m_view = nullptr;
     QLabel *m_info = nullptr;

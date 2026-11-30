@@ -315,12 +315,27 @@ for f in qopensslbackend.dll qschannelbackend.dll qcertonlybackend.dll; do
 done
 cp "$TC_PREFIX/share/qt6/plugins/networkinformation/"*.dll "$DIST/networkinformation/" 2>/dev/null
 
-# Copy every DLL the exe depends on (recursively) from the toolchain prefix.
+# Copy every DLL the exe AND the bundled plugins depend on (recursively) from
+# the toolchain prefix. The scan MUST include the plugin sub-directories
+# (platforms/ styles/ imageformats/ tls/ networkinformation/) — otherwise a
+# plugin like imageformats/qjpeg.dll loads its own dependency libjpeg-8.dll
+# which, if not bundled, makes Qt silently fail to decode JPEGs (the "jpg/jpeg
+# opens as a binary file / cannot be saved" bug). All third-party dep DLLs are
+# always copied to the dist ROOT, which is on the DLL search path for both the
+# exe and every plugin.
 cd "$DIST"
 changed=1
 while [ "$changed" = "1" ]; do
     changed=0
-    for exe_or_dll in *.exe *.dll; do
+    # Top-level exes/dlls PLUS every plugin dll in the known sub-dirs.
+    scan_list=$(ls *.exe *.dll 2>/dev/null)
+    for sub in platforms styles imageformats tls networkinformation; do
+        [ -d "$sub" ] || continue
+        for p in "$sub"/*.dll; do
+            [ -f "$p" ] && scan_list="$scan_list $p"
+        done
+    done
+    for exe_or_dll in $scan_list; do
         [ -f "$exe_or_dll" ] || continue
         for imp in $(objdump -p "$exe_or_dll" 2>/dev/null | grep 'DLL Name:' | awk '{print $3}'); do
             if [ -f "$TC_PREFIX/bin/$imp" ] && [ ! -f "$DIST/$imp" ]; then
@@ -328,6 +343,17 @@ while [ "$changed" = "1" ]; do
             fi
         done
     done
+done
+
+# Belt-and-braces: explicitly bundle the common image-codec DLLs the Qt image
+# format plugins need, in case a plugin was added after the scan above ran or
+# an indirect dependency was missed. Missing any of these is what makes
+# jpg/jpeg/webp/tiff open as "binary" or fail to save.
+for d in libjpeg-8.dll libwebp-7.dll libwebpdemux-2.dll libwebpmux-3.dll \
+         libtiff-6.dll libtiff-5.dll libsharpyuv-0.dll libpng16-16.dll \
+         libzstd.dll zlib1.dll liblzma-5.dll libdeflate.dll libjbig-0.dll \
+         libLerc.dll ; do
+    [ ! -f "$DIST/$d" ] && [ -f "$TC_PREFIX/bin/$d" ] && cp "$TC_PREFIX/bin/$d" "$DIST/"
 done
 
 # Known-good baseline: make sure these are present even if a nested dep missed them.

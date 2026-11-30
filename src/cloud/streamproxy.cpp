@@ -133,18 +133,29 @@ void StreamProxy::handleRequest(QTcpSocket *sock, const QByteArray &requestData)
 
     QPointer<QTcpSocket> client(sock);
     auto *headerSent = new bool(false);
+    // Remember whether the player asked for a byte range, so sendHeaders() can
+    // decide how to present an upstream that ignored it (returned 200 instead
+    // of 206). Captured by value in the lambda below.
+    const bool clientAskedRange = !clientRange.isEmpty();
 
     qDebug() << "[StreamProxy]" << method << "/" << token
              << "->" << entry.url
              << "range=" << (clientRange.isEmpty() ? "(none)" : clientRange);
 
     // Relay the upstream status line + the headers a player needs, then stream.
-    auto sendHeaders = [reply, client, headerSent]() {
+    auto sendHeaders = [reply, client, headerSent, clientAskedRange]() {
         if (*headerSent || !client)
             return;
         *headerSent = true;
         int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status <= 0) status = 200;
+        // Whether the upstream honoured our Range: a 206 means it did, a 200
+        // means it ignored it and is sending the WHOLE file. In the latter
+        // case we must NOT forward the full-file Content-Length as if it were
+        // a partial response, or the player stalls waiting for bytes that will
+        // never line up — instead we stream as a plain 200 and let the socket
+        // close mark EOF.
+        const bool upstreamPartial = (status == 206);
         // Use the correct reason phrase so strict HTTP clients (Chrome's video
         // pipeline in particular) accept the response — "HTTP/1.1 206 OK" is
         // invalid and triggers ERR_INVALID_RESPONSE.
@@ -168,16 +179,25 @@ void StreamProxy::handleRequest(QTcpSocket *sock, const QByteArray &requestData)
         QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + ' '
                        + reasonPhrase + "\r\n";
         // Pass through the headers that matter for media playback/seeking.
+        // Content-Length / Content-Range are only forwarded when they are
+        // consistent with the status we are sending (see upstreamPartial).
         static const char *pass[] = { "Content-Type", "Content-Length",
                                       "Content-Range", "Accept-Ranges",
                                       "Last-Modified", "ETag", nullptr };
         bool haveType = false;
         for (int i = 0; pass[i]; ++i) {
             const QByteArray key(pass[i]);
-            if (reply->hasRawHeader(key)) {
-                out += key + ": " + reply->rawHeader(key) + "\r\n";
-                if (key == "Content-Type") haveType = true;
-            }
+            if (!reply->hasRawHeader(key))
+                continue;
+            // When the player requested a range but the upstream answered 200
+            // (whole file), skip Content-Range (there is none) and skip the
+            // full-file Content-Length so the player reads until the socket
+            // closes rather than expecting a partial body of that length.
+            if (clientAskedRange && !upstreamPartial
+                && (key == "Content-Length" || key == "Content-Range"))
+                continue;
+            out += key + ": " + reply->rawHeader(key) + "\r\n";
+            if (key == "Content-Type") haveType = true;
         }
         // Chrome refuses to play video without a Content-Type; synthesize one
         // from the URL when upstream omits it.

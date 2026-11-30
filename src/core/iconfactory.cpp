@@ -228,17 +228,26 @@ QIcon makeToolIcon(const QString &rawName, const QColor &fg)
         QPolygonF b; b << QPointF(12,12) << QPointF(7,16) << QPointF(17,16);
         fillArrow(a); fillArrow(b);
     } else if (name == "Text WM") {
-        // A rotated "WM" block of text to suggest a diagonal watermark.
+        // A page with a big diagonal "T" watermark across it. Drawn WITHOUT a
+        // text font (fonts rendered unreliably small/blank inside the 24px
+        // icon) — the mark is composed from plain lines so it always shows.
+        // 1) page outline
+        p.drawRect(QRectF(5, 3, 14, 18));
+        // 2) a couple of body text rules
+        p.setPen(QPen(fg, 1.0));
+        p.drawLine(8, 8, 16, 8);
+        p.drawLine(8, 11, 14, 11);
+        p.setPen(pen);
+        // 3) the diagonal watermark stroke + a bold "T" glyph drawn as strokes
         p.save();
-        p.translate(12, 12);
-        p.rotate(-30);
-        QFont f = p.font();
-        f.setPointSize(9);
-        f.setBold(true);
-        p.setFont(f);
-        p.drawText(QRectF(-12, -8, 24, 16), Qt::AlignCenter,
-                   QStringLiteral("WM"));
-        p.drawLine(-10, 7, 10, 7);
+        p.translate(12, 13);
+        p.rotate(-35);
+        QPen wm(fg, 2.2);
+        wm.setCapStyle(Qt::RoundCap);
+        p.setPen(wm);
+        // "T": horizontal bar + vertical stem
+        p.drawLine(-5, -5, 5, -5);
+        p.drawLine(0, -5, 0, 6);
         p.restore();
     } else if (name == "Image WM") {
         // A tilted picture frame with a mountain + sun inside to suggest an

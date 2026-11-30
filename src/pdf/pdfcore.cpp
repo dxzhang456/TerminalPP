@@ -916,6 +916,109 @@ PdfPageInfo PdfDocument::pageInfo(int index) const
 }
 
 // ===========================================================================
+// Document outline / bookmarks
+// ===========================================================================
+namespace {
+// Decode a PDF text string (/Title) into a QString. PDF strings are either
+// UTF-16BE (when they start with the BOM FE FF) or PDFDocEncoding (a Latin-1
+// superset — close enough to Latin-1 for bookmark titles).
+QString pdfDecodeText(const QByteArray &s)
+{
+    if (s.size() >= 2 && quint8(s[0]) == 0xFE && quint8(s[1]) == 0xFF) {
+        QString out;
+        for (int i = 2; i + 1 < s.size(); i += 2)
+            out.append(QChar((quint8(s[i]) << 8) | quint8(s[i + 1])));
+        return out;
+    }
+    return QString::fromLatin1(s);
+}
+} // namespace
+
+QVector<PdfOutlineItem> PdfDocument::outline() const
+{
+    QVector<PdfOutlineItem> result;
+    if (!m_valid)
+        return result;
+
+    // Build a fast map: /Page object number -> 0-based page index, so a
+    // bookmark destination (which references a page object) resolves to the
+    // page the viewer should jump to.
+    QHash<int, int> pageNumToIndex;
+    for (int i = 0; i < m_pages.size(); ++i)
+        pageNumToIndex.insert(m_pages[i].objNum, i);
+
+    PdfObject root = resolve(m_trailer.dict.value("Root"));
+    if (!root.isDict() || !root.dict.contains("Outlines"))
+        return result;
+
+    // Resolve a bookmark's destination to a 0-based page index.
+    // Destinations come as either /Dest (a name, string, or [pageRef ...]
+    // array) or /A (an action dict whose /D holds the same). We only need the
+    // target page's object number.
+    auto destToPage = [&](const PdfObject &item) -> int {
+        PdfObject dest;
+        if (item.dict.contains("Dest"))
+            dest = resolve(item.dict.value("Dest"));
+        else if (item.dict.contains("A")) {
+            PdfObject a = resolve(item.dict.value("A"));
+            if (a.isDict() && a.dict.contains("D"))
+                dest = resolve(a.dict.value("D"));
+        }
+        // Named destinations (dest is a Name or Str) would need a /Names tree
+        // lookup; we skip those (return -1) rather than mis-jumping.
+        if (dest.isArray() && !dest.arr.isEmpty()) {
+            const PdfObject &target = dest.arr.first();
+            if (target.isRef())
+                return pageNumToIndex.value(target.refNum, -1);
+        }
+        return -1;
+    };
+
+    // Depth-first walk of the sibling chain starting at `firstRef`, with a
+    // visited-set guard against malformed cyclic /Next links.
+    QSet<int> visited;
+    std::function<QVector<PdfOutlineItem>(const PdfObject &)> walk =
+        [&](const PdfObject &firstRef) -> QVector<PdfOutlineItem> {
+        QVector<PdfOutlineItem> items;
+        PdfObject cur = resolve(firstRef);
+        int guard = 0;
+        while (cur.isDict() && guard++ < 100000) {
+            PdfOutlineItem it;
+            PdfObject title = resolve(cur.dict.value("Title"));
+            if (title.type == PdfObject::Str)
+                it.title = pdfDecodeText(title.strVal).trimmed();
+            it.page = destToPage(cur);
+
+            if (cur.dict.contains("First")) {
+                PdfObject firstChild = cur.dict.value("First");
+                int childNum = firstChild.isRef() ? firstChild.refNum : 0;
+                if (childNum == 0 || !visited.contains(childNum)) {
+                    if (childNum) visited.insert(childNum);
+                    it.children = walk(firstChild);
+                }
+            }
+            if (!it.title.isEmpty() || !it.children.isEmpty())
+                items.append(it);
+
+            if (!cur.dict.contains("Next"))
+                break;
+            PdfObject nextRef = cur.dict.value("Next");
+            int nextNum = nextRef.isRef() ? nextRef.refNum : 0;
+            if (nextNum && visited.contains(nextNum))
+                break;
+            if (nextNum) visited.insert(nextNum);
+            cur = resolve(nextRef);
+        }
+        return items;
+    };
+
+    PdfObject outlines = resolve(root.dict.value("Outlines"));
+    if (outlines.isDict() && outlines.dict.contains("First"))
+        result = walk(outlines.dict.value("First"));
+    return result;
+}
+
+// ===========================================================================
 // Stream decoding
 // ===========================================================================
 QByteArray PdfDocument::decodeStream(const PdfObject &streamObj) const

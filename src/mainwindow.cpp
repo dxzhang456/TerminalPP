@@ -2687,11 +2687,6 @@ bool MainWindow::configureShareFolder()
     auto *spPort = new QSpinBox(&dlg);
     spPort->setRange(1, 65535);
     spPort->setValue(m_sharePort);
-    auto *edUser = new QLineEdit(m_shareUser, &dlg);
-    auto *edPwd  = new QLineEdit(&dlg);
-    edPwd->setEchoMode(QLineEdit::Password);
-    edPwd->setPlaceholderText(m_sharePasswordEnc.isEmpty() ? QString()
-                                                           : TR("(unchanged)"));
 
     form->addRow(TR("Shared directory:"), rowDir);
     form->addRow(TR("Share name:"), edName);
@@ -2700,8 +2695,10 @@ bool MainWindow::configureShareFolder()
     // Server dialog and to let the user record which port they expect
     // mounters to use (e.g. behind a port-forwarding firewall).
     form->addRow(TR("Port (SMB, informational):"), spPort);
-    form->addRow(TR("Username (optional):"), edUser);
-    form->addRow(TR("Password (optional):"), edPwd);
+    // NOTE: no username / password fields. The share is published with
+    // /GRANT:Everyone,FULL so access is anonymous / uses the connecting
+    // device's own Windows credentials — there is no separate share password
+    // to set here (removed per request).
 
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
@@ -2721,19 +2718,16 @@ bool MainWindow::configureShareFolder()
     m_shareDir   = newDir;
     m_shareName  = newName;
     m_sharePort  = static_cast<quint16>(spPort->value());
-    m_shareUser  = edUser->text().trimmed();
-    // Overwrite the stored password only when a new one was typed in. (The
-    // password is a connection hint for mounters — Windows' `net share` does
-    // NOT take username/password itself; the credentials are evaluated at
-    // mount time against the local user accounts.)
-    if (!edPwd->text().isEmpty())
-        m_sharePasswordEnc = edPwd->text();
+    // Anonymous / local-credential share: clear any previously stored
+    // username/password so nothing stale lingers.
+    m_shareUser.clear();
+    m_sharePasswordEnc.clear();
     QSettings s;
     s.setValue(QStringLiteral("host/shareDir"),         m_shareDir);
     s.setValue(QStringLiteral("host/shareName"),        m_shareName);
     s.setValue(QStringLiteral("host/sharePort"),        m_sharePort);
-    s.setValue(QStringLiteral("host/shareUser"),        m_shareUser);
-    s.setValue(QStringLiteral("host/sharePasswordEnc"), m_sharePasswordEnc);
+    s.remove(QStringLiteral("host/shareUser"));
+    s.remove(QStringLiteral("host/sharePasswordEnc"));
     refreshHostActionLabels();
     return true;
 }
@@ -3381,18 +3375,28 @@ static QString prepareUserModeSshdConfig(const QString &sshdExe,
     QTextStream s(&f);
     s << "# Terminal++ user-mode sshd config (auto-generated)\n";
     s << "Port " << port << "\n";
+    // Bind to ALL interfaces (both IPv4 and IPv6) so other devices on the LAN
+    // can reach it — a single "ListenAddress 0.0.0.0" only covers IPv4 and on
+    // some setups the default bind ended up loopback-only.
     s << "ListenAddress 0.0.0.0\n";
+    s << "ListenAddress ::\n";
     s << "HostKey " << QDir::toNativeSeparators(keyFile) << "\n";
     s << "PasswordAuthentication yes\n";
     s << "PubkeyAuthentication yes\n";
     s << "PermitRootLogin yes\n";
+    s << "PermitEmptyPasswords no\n";
+    // StrictModes must be OFF: the auto-generated host key lives in a user
+    // directory whose permissions won't satisfy sshd's strict ownership check,
+    // which would otherwise make every connection fail at the handshake.
     s << "StrictModes no\n";
     s << "UsePAM no\n";
     s << "Subsystem sftp internal-sftp\n";
-    s << "# Land logged-in users in TerminalPP's ./home by default.\n";
+    // Land logged-in users in TerminalPP's ./home by default. Use cmd.exe as
+    // the shell explicitly so the session has a working console even when the
+    // machine's default shell association is unusual.
     s << "Match all\n";
-    s << "    ForceCommand cd \"" << QDir::toNativeSeparators(homeDir)
-      << "\" && cmd\n";
+    s << "    ForceCommand cmd.exe /k cd /d \""
+      << QDir::toNativeSeparators(homeDir) << "\"\n";
     f.close();
     return cfgFile;
 }
@@ -3448,6 +3452,40 @@ void MainWindow::toggleSshServer(bool on)
                         .arg(m_sshdProc->errorString()));
                 return;
             }
+            // Give sshd a moment to bind, then verify it is actually listening
+            // and did not exit immediately (e.g. bad host-key perms). If the
+            // child died, surface its own output so the cause is visible.
+            m_sshdProc->waitForReadyRead(800);
+            if (m_sshdProc->state() == QProcess::NotRunning) {
+                const QString out = QString::fromLocal8Bit(m_sshdProc->readAll());
+                m_actSshServer->blockSignals(true);
+                m_actSshServer->setChecked(false);
+                m_actSshServer->blockSignals(false);
+                QMessageBox::warning(this, TR("SSH Server"),
+                    TR("The bundled sshd.exe exited immediately:\n%1")
+                        .arg(out.isEmpty() ? m_sshdProc->errorString() : out));
+                return;
+            }
+
+            // Open the inbound firewall port so OTHER devices on the subnet can
+            // actually reach the server. Without this the sshd listens fine but
+            // Windows Firewall silently drops every incoming connection — the
+            // #1 reason "another PC can't connect". The rule is per-port and
+            // best-effort (adding a firewall rule may need elevation; if it
+            // fails we still tell the user how to open the port manually).
+            {
+                bool fwOk = false;
+                const QString ruleName =
+                    QStringLiteral("TerminalPP SSH %1").arg(kPort);
+                // Remove any stale rule with the same name first (ignore errors).
+                runWinCmd({"netsh.exe", "advfirewall", "firewall", "delete", "rule",
+                           "name=" + ruleName}, nullptr);
+                runWinCmd({"netsh.exe", "advfirewall", "firewall", "add", "rule",
+                           "name=" + ruleName, "dir=in", "action=allow",
+                           "protocol=TCP",
+                           "localport=" + QString::number(kPort)}, &fwOk);
+            }
+
             QString addresses = localIpv4Addresses().join(QStringLiteral(", "));
             if (addresses.isEmpty()) addresses = QStringLiteral("<this PC's IP>");
             statusBar()->showMessage(

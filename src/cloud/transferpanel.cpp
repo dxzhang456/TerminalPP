@@ -131,7 +131,27 @@ TransferPanel::TransferPanel(QWidget *parent) : QWidget(parent)
     m_tree->setAlternatingRowColors(true);
     m_tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_tree->header()->setSectionResizeMode(ColName, QHeaderView::Stretch);
+    // Column widths: the Name column used to Stretch (eating all spare space);
+    // the user asked to SHORTEN Name and DOUBLE the Progress column while
+    // leaving everything else unchanged. So: Name becomes a fixed, compact
+    // interactive column, Progress stretches to take all remaining width
+    // (which, with the other fixed columns, makes it roughly twice as wide as
+    // it was before), and the rest keep their content-based sizing.
+    {
+        QHeaderView *hdr = m_tree->header();
+        hdr->setSectionResizeMode(ColDir,      QHeaderView::ResizeToContents);
+        hdr->setSectionResizeMode(ColName,     QHeaderView::Interactive);
+        hdr->setSectionResizeMode(ColDrive,    QHeaderView::ResizeToContents);
+        hdr->setSectionResizeMode(ColSize,     QHeaderView::ResizeToContents);
+        hdr->setSectionResizeMode(ColProgress, QHeaderView::Stretch);
+        hdr->setSectionResizeMode(ColSpeed,    QHeaderView::ResizeToContents);
+        hdr->setSectionResizeMode(ColState,    QHeaderView::ResizeToContents);
+        // Compact, shortened Name column (was effectively ~250+ px when it
+        // stretched); 140 px keeps the file name readable but hands the freed
+        // space to the (now stretching) Progress column.
+        m_tree->setColumnWidth(ColName, 140);
+        hdr->setMinimumSectionSize(40);
+    }
     connect(m_tree, &QTreeWidget::customContextMenuRequested,
             this, &TransferPanel::onContextMenu);
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this,

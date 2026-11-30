@@ -19,6 +19,11 @@ struct PdfTextChar {
     QRectF box;         // points, top-left origin
 };
 
+// Forward declaration; the full definition lives in pdfcore.h. Used by
+// PdfiumRenderer::outline() so the viewer can show a bookmarks tree without
+// the heavy built-in parser.
+struct PdfOutlineItem;
+
 // ---------------------------------------------------------------------------
 // PdfiumRenderer — a real PDF rasteriser backed by PDFium (the Chrome/Edge PDF
 // engine), loaded **dynamically at run time**.
@@ -107,6 +112,10 @@ public:
     // True when the page has a text layer, i.e. its text really is text and
     // can be selected/copied rather than being pixels in a picture.
     bool pageHasText(int index) const;
+
+    // Document outline / bookmarks read directly from PDFium (cheap, no full
+    // parse). Empty when the PDF has no /Outlines tree.
+    QVector<PdfOutlineItem> outline() const;
 
 private:
     void *m_doc = nullptr;          // FPDF_DOCUMENT

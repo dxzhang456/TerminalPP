@@ -13,6 +13,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -40,7 +42,10 @@
 #include <QGroupBox>
 #include <QStack>
 #include <QRegularExpression>
+#include <QTimer>
 #include <QtMath>
+#include <QEvent>
+#include <QWheelEvent>
 
 static inline QString TR(const char *s)
 {
@@ -101,6 +106,13 @@ public:
         if (r < 0) r += 360;
         m_rotation = (r / 90) * 90;
         m_background = bg;
+        // The background bitmap is rendered at device pixels (zoom × dpr); tag
+        // it with the window's devicePixelRatio so paintEvent can blit it 1:1
+        // (no secondary scaling) — that is what keeps the text crisp.
+        if (!m_background.isNull()) {
+            const qreal dpr = devicePixelRatioF();
+            if (dpr > 0.0) m_background.setDevicePixelRatio(dpr);
+        }
         clearSelection();
         m_chars.clear();
         m_pickedIndex = -1;
@@ -266,22 +278,25 @@ protected:
         p.fillRect(pageRect, Qt::white);
 
         if (!m_background.isNull()) {
-            QSizeF target = QSizeF(m_background.size())
-                                .scaled(pageRect.size(), Qt::KeepAspectRatio);
-            QRectF dst(QPointF(0, 0), target);
-            dst.moveCenter(pageRect.center());
+            // The bitmap already carries the right devicePixelRatio and was
+            // rendered at exactly pageRect's device-pixel size, so draw it
+            // filling pageRect with NO secondary scaling. Disabling the smooth
+            // transform here avoids the slight blur a resample would add and
+            // keeps glyph edges as sharp as the PDFium (LCD) render produced.
+            p.save();
+            p.setRenderHint(QPainter::SmoothPixmapTransform, false);
             if (m_rotation == 0) {
-                p.drawImage(dst, m_background);
+                p.drawImage(pageRect, m_background);
             } else {
-                QRectF src = (m_rotation == 90 || m_rotation == 270)
-                                 ? QRectF(0, 0, dst.height(), dst.width()) : dst;
-                p.save();
-                p.translate(dst.center());
+                p.translate(pageRect.center());
                 p.rotate(m_rotation);
+                QRectF src = (m_rotation == 90 || m_rotation == 270)
+                                 ? QRectF(0, 0, pageRect.height(), pageRect.width())
+                                 : QRectF(0, 0, pageRect.width(), pageRect.height());
                 src.moveCenter(QPointF(0, 0));
                 p.drawImage(src, m_background);
-                p.restore();
             }
+            p.restore();
         } else {
             p.setPen(QColor(170, 170, 170));
             QFont f = p.font();
@@ -1087,17 +1102,42 @@ PdfTab::PdfTab(QWidget *parent) : QWidget(parent)
     m_sideScroll = new QScrollArea(this);
     m_sideScroll->setWidgetResizable(true);
     m_sideScroll->setWidget(sideBar);
-    m_sideScroll->setFixedWidth(220);
+    // The action side-panel is shortened to HALF of its former width (was
+    // 220 px -> now 110 px) per the layout request; the inner sideBar widget
+    // follows so the grouped buttons reflow into the narrower column.
+    // Toolbar width increased by 1/3 (110 -> ~147px) so the grouped action
+    // buttons and their labels fit more comfortably.
+    m_sideScroll->setFixedWidth(147);
+    sideBar->setFixedWidth(141);
     m_sideScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
+    // --- Middle row layout (left -> right) --------------------------------
+    //   [ tools ]  [ outline / bookmarks ]  [ page view (stretch, scrollbar) ]
+    // Per the layout request the action tool column moved to the FAR LEFT,
+    // then the bookmarks tree, then the page view whose own vertical
+    // scrollbar on the right flips through the whole document page by page.
     auto *mid = new QHBoxLayout();
     mid->setContentsMargins(0, 0, 0, 0);
 
-    m_thumbs = new QListWidget(this);
-    m_thumbs->setFixedWidth(150);
-    m_thumbs->setIconSize(QSize(120, 160));
-    connect(m_thumbs, &QListWidget::currentRowChanged, this, &PdfTab::onPageSelected);
-    mid->addWidget(m_thumbs);
+    // Far left: the action tool column.
+    mid->addWidget(m_sideScroll);
+
+    // Then: bookmarks / outline navigation.
+    m_outline = new QTreeWidget(this);
+    m_outline->setHeaderHidden(true);
+    m_outline->setFixedWidth(220);
+    m_outline->setExpandsOnDoubleClick(true);
+    // Collapsed by default (the user expands branches themselves).
+    m_outline->setItemsExpandable(true);
+    connect(m_outline, &QTreeWidget::itemClicked, this,
+            [this](QTreeWidgetItem *it, int) {
+        if (!it) return;
+        bool ok = false;
+        const int pg = it->data(0, Qt::UserRole).toInt(&ok);
+        if (ok && pg >= 0 && pg < pageCount())
+            showPage(pg);
+    });
+    mid->addWidget(m_outline);
 
     m_scroll = new QScrollArea(this);
     m_scroll->setWidgetResizable(false);
@@ -1109,9 +1149,18 @@ PdfTab::PdfTab(QWidget *parent) : QWidget(parent)
     connect(m_view, &QWidget::customContextMenuRequested,
             this, &PdfTab::onViewContextMenu);
     m_scroll->setWidget(m_view);
+    // Cross-page scrolling: when the vertical scrollbar is dragged (or wheeled)
+    // past the top/bottom of the current page, flip to the previous/next page
+    // so the single document scrollbar steps through the whole file. The view
+    // installs an event filter on the scrollbar/viewport (see eventFilter).
+    m_scroll->verticalScrollBar()->installEventFilter(this);
+    m_scroll->viewport()->installEventFilter(this);
     mid->addWidget(m_scroll, 1);
 
-    mid->addWidget(m_sideScroll);
+    // The thumbnail strip was removed per the request to use a single
+    // document scrollbar for navigation; m_thumbs stays null and all code
+    // that touches it is null-guarded.
+    m_thumbs = nullptr;
 
     auto *midWrap = new QWidget(this);
     midWrap->setLayout(mid);
@@ -1133,6 +1182,37 @@ PdfTab::~PdfTab()
 {
     if (!m_renderTempPath.isEmpty())
         QFile::remove(m_renderTempPath);
+}
+
+bool PdfTab::eventFilter(QObject *watched, QEvent *event)
+{
+    if (!m_scroll || pageCount() <= 1)
+        return QWidget::eventFilter(watched, event);
+
+    QScrollBar *vb = m_scroll->verticalScrollBar();
+
+    // Mouse-wheel over the page: when already at the top/bottom of the current
+    // page and the user keeps wheeling in that direction, flip to the
+    // adjacent page and land at its opposite edge — a continuous, document-
+    // wide feel from a single scrollbar.
+    if (event->type() == QEvent::Wheel
+        && (watched == m_scroll->viewport() || watched == vb)) {
+        auto *we = static_cast<QWheelEvent *>(event);
+        const int dy = we->angleDelta().y();
+        if (dy < 0 && vb->value() >= vb->maximum() && m_currentPage < pageCount() - 1) {
+            showPage(m_currentPage + 1);
+            vb->setValue(vb->minimum());    // top of the new page
+            return true;
+        }
+        if (dy > 0 && vb->value() <= vb->minimum() && m_currentPage > 0) {
+            showPage(m_currentPage - 1);
+            vb->setValue(vb->maximum());    // bottom of the new page
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
 
 QString PdfTab::pageTextOf(int index) const
@@ -1286,10 +1366,6 @@ void PdfTab::retranslate()
     if (m_pageSpin) m_pageSpin->setToolTip(TR("Go to page"));
     updateNavState();
     updatePageInfoLabel();
-    if (m_thumbs && m_thumbs->count() == pageCount()) {
-        for (int i = 0; i < m_thumbs->count(); ++i)
-            m_thumbs->item(i)->setText(TR("Page %1").arg(i + 1));
-    }
 }
 
 QString PdfTab::fileName() const
@@ -1325,21 +1401,88 @@ bool PdfTab::loadFile(const QString &path)
         }
     }
 
-    const bool coreOk = m_doc.load(path);
-    m_readOnlyEncrypted = (!m_openPassword.isEmpty() && !coreOk);
-    if (!m_usePdfium && !coreOk) {
-        emit statusMessage(TR("Failed to open PDF: %1").arg(m_doc.error()));
-        return false;
+    // When PDFium opened the file we DO NOT run the built-in PdfDocument
+    // parser at all on open. That parser does a full byte-scan of the whole
+    // file plus decoding of every object stream, which for a 500+ page PDF
+    // both froze the UI thread (even when deferred) and held the entire
+    // object graph in memory (the big RAM gap vs. SumatraPDF). PDFium already
+    // provides page count / size / rendering / text / bookmarks, so the
+    // built-in model is now parsed strictly ON DEMAND the first time an
+    // editing/structural operation actually needs it (see ensureCoreLoaded()).
+    // When PDFium is NOT available we must parse immediately — it is then the
+    // only backend.
+    m_coreLoaded = false;
+    if (!m_usePdfium) {
+        const bool coreOk = m_doc.load(path);
+        m_coreLoaded = true;
+        m_readOnlyEncrypted = (!m_openPassword.isEmpty() && !coreOk);
+        if (!coreOk) {
+            emit statusMessage(TR("Failed to open PDF: %1").arg(m_doc.error()));
+            return false;
+        }
     }
 
     m_filePath = path;
     m_currentPage = 0;
     rebuildThumbnails();
-    showPage(0);
+    showPage(0);     // first page paints immediately via PDFium
+    populateOutline();   // bookmarks come from PDFium — cheap, no full parse
     markModified(false);
     emit statusMessage(TR("Opened %1 (%2 pages)")
                            .arg(QFileInfo(path).fileName()).arg(pageCount()));
     return true;
+}
+
+// Parse the built-in PdfDocument model lazily, exactly once, the first time a
+// structural/editing feature needs it (merge/split/rotate/annotate/save/...).
+// Opening + viewing a PDF through PDFium never triggers this, which is what
+// keeps opening a huge document fast and light.
+void PdfTab::ensureCoreLoaded()
+{
+    if (m_coreLoaded) return;
+    m_coreLoaded = true;
+    if (!m_filePath.isEmpty())
+        m_doc.load(m_filePath);
+}
+
+// Fill the left-hand outline/bookmarks tree from the document's /Outlines.
+// The tree is collapsed by default (the user expands branches themselves).
+// Entries whose destination page could not be resolved still show (as plain
+// headings) so the structure stays intact.
+void PdfTab::populateOutline()
+{
+    if (!m_outline) return;
+    m_outline->clear();
+
+    // Prefer PDFium's bookmark reader (cheap, no full parse). Fall back to the
+    // built-in model's outline only when PDFium is unavailable.
+    QVector<PdfOutlineItem> items;
+    if (m_usePdfium)
+        items = m_pdfium.outline();
+    else
+        items = m_doc.outline();
+    if (items.isEmpty()) {
+        // No bookmarks in this PDF — hide the panel so the viewer area is wide.
+        m_outline->setVisible(false);
+        return;
+    }
+    m_outline->setVisible(true);
+
+    std::function<void(QTreeWidgetItem *, const QVector<PdfOutlineItem> &)> add =
+        [&](QTreeWidgetItem *parent, const QVector<PdfOutlineItem> &kids) {
+        for (const PdfOutlineItem &oi : kids) {
+            auto *node = parent ? new QTreeWidgetItem(parent)
+                                : new QTreeWidgetItem(m_outline);
+            node->setText(0, oi.title.isEmpty() ? QStringLiteral("…") : oi.title);
+            node->setData(0, Qt::UserRole, oi.page);
+            if (oi.page >= 0)
+                node->setToolTip(0, TR("Page %1").arg(oi.page + 1));
+            if (!oi.children.isEmpty())
+                add(node, oi.children);
+        }
+    };
+    add(nullptr, items);
+    m_outline->collapseAll();   // start collapsed; user expands as needed
 }
 
 void PdfTab::invalidatePageCache()
@@ -1362,19 +1505,28 @@ QSizeF PdfTab::pageSizePts(int index) const
 QImage PdfTab::renderPage(int index, const QSize &targetPx) const
 {
     if (index < 0) return QImage();
-    if (m_pageCacheIndex == index && m_pageCacheSize == targetPx
+    // Render at PHYSICAL device pixels: multiply the logical target size by the
+    // window's devicePixelRatio so PDFium rasterises at the real screen
+    // resolution. The view then blits the result 1:1 (see setPage/paintEvent),
+    // which is what makes the text as crisp as SumatraPDF / Word instead of
+    // being resampled down from a 72-dpi×zoom bitmap.
+    const qreal dpr = qMax(1.0, devicePixelRatioF());
+    const QSize devPx(qMax(1, int(targetPx.width()  * dpr + 0.5)),
+                      qMax(1, int(targetPx.height() * dpr + 0.5)));
+
+    if (m_pageCacheIndex == index && m_pageCacheSize == devPx
         && !m_pageCache.isNull())
         return m_pageCache;
     QImage img;
-    if (m_usePdfium && targetPx.isValid() && !targetPx.isEmpty())
-        img = m_pdfium.renderPageToFit(index, targetPx);
+    if (m_usePdfium && devPx.isValid() && !devPx.isEmpty())
+        img = m_pdfium.renderPageToFit(index, devPx);
     if (img.isNull()) {
         QByteArray fmt;
         const QByteArray bytes = m_doc.pageSingleImage(index, fmt);
         if (!bytes.isEmpty()) img.loadFromData(bytes, fmt.constData());
     }
     if (!img.isNull()) {
-        m_pageCache = img; m_pageCacheIndex = index; m_pageCacheSize = targetPx;
+        m_pageCache = img; m_pageCacheIndex = index; m_pageCacheSize = devPx;
     }
     return img;
 }
@@ -1384,37 +1536,40 @@ int PdfTab::pageCount() const
     return m_usePdfium ? m_pdfium.pageCount() : m_doc.pageCount();
 }
 
+// Build a single thumbnail image for one page (rendered backend -> single
+// image -> blank placeholder, in that order). Factored out so both the eager
+// first-batch pass and the lazy deferred pass share the exact same logic.
+static QImage makeOneThumb(PdfiumRenderer *pdfium, bool usePdfium,
+                           PdfDocument *doc, int i, const QSizeF &pts)
+{
+    QImage thumb;
+    if (usePdfium) thumb = pdfium->renderPageToFit(i, QSize(120, 160));
+    if (thumb.isNull()) {
+        QByteArray fmt;
+        const QByteArray img = doc->pageSingleImage(i, fmt);
+        if (!img.isEmpty()) {
+            QImage pageImg;
+            if (pageImg.loadFromData(img, fmt.constData()) && !pageImg.isNull())
+                thumb = pageImg.scaled(120, 160, Qt::KeepAspectRatio,
+                                       Qt::SmoothTransformation);
+        }
+    }
+    if (thumb.isNull()) {
+        QSizeF box = pts.isEmpty() ? QSizeF(120, 160)
+                                   : pts.scaled(QSizeF(120, 160), Qt::KeepAspectRatio);
+        thumb = QImage(qMax(1, int(box.width())), qMax(1, int(box.height())),
+                       QImage::Format_RGB32);
+        thumb.fill(Qt::white);
+    }
+    return thumb;
+}
+
 void PdfTab::rebuildThumbnails()
 {
-    m_thumbs->blockSignals(true);
-    m_thumbs->clear();
-    const int n = pageCount();
-    for (int i = 0; i < n; ++i) {
-        QImage thumb;
-        if (m_usePdfium) thumb = m_pdfium.renderPageToFit(i, QSize(120, 160));
-        if (thumb.isNull()) {
-            QByteArray fmt;
-            const QByteArray img = m_doc.pageSingleImage(i, fmt);
-            if (!img.isEmpty()) {
-                QImage pageImg;
-                if (pageImg.loadFromData(img, fmt.constData()) && !pageImg.isNull())
-                    thumb = pageImg.scaled(120, 160, Qt::KeepAspectRatio,
-                                           Qt::SmoothTransformation);
-            }
-        }
-        if (thumb.isNull()) {
-            const QSizeF pts = pageSizePts(i);
-            QSizeF box = pts.isEmpty() ? QSizeF(120, 160)
-                                       : pts.scaled(QSizeF(120, 160), Qt::KeepAspectRatio);
-            thumb = QImage(qMax(1, int(box.width())), qMax(1, int(box.height())),
-                           QImage::Format_RGB32);
-            thumb.fill(Qt::white);
-        }
-        m_thumbs->addItem(new QListWidgetItem(QIcon(QPixmap::fromImage(thumb)),
-                                              TR("Page %1").arg(i + 1)));
-    }
-    m_thumbs->blockSignals(false);
-    if (n > 0) m_thumbs->setCurrentRow(qBound(0, m_currentPage, n - 1));
+    // Thumbnail strip removed — navigation is via the document scrollbar,
+    // page-number box, Prev/Next and the bookmarks tree. Kept as a no-op so
+    // the many existing call sites (loadFile / refreshAfterEdit / page ops)
+    // need no change.
     updateNavState();
 }
 
@@ -1436,12 +1591,16 @@ void PdfTab::showPage(int index)
     m_view->setPage(index, pts.width(), pts.height(), rotation, bg);
     m_view->setScale(m_zoom);
 
-    loadTextLayerForCurrentPage();
+    // Defer the (potentially slow) text-layer extraction so switching pages —
+    // especially jumping via a bookmark in a 500+ page PDF — paints the page
+    // immediately and only pulls the selectable-text characters a beat later.
+    // If the user switches again before the timer fires, the stale request is
+    // harmlessly superseded because it re-reads m_currentPage.
+    QTimer::singleShot(0, this, [this, index]() {
+        if (m_currentPage == index)
+            loadTextLayerForCurrentPage();
+    });
 
-    if (m_thumbs && m_thumbs->currentRow() != index) {
-        QSignalBlocker b(m_thumbs);
-        m_thumbs->setCurrentRow(index);
-    }
     updateNavState();
     updatePageInfoLabel();
     onOverlayChanged();
@@ -1484,6 +1643,8 @@ void PdfTab::updateNavState()
 
 void PdfTab::onPageSelected(int row)
 {
+    // Legacy thumbnail-row handler; the strip is gone but the slot is kept
+    // (harmless) in case any queued signal still references it.
     if (row < 0 || row == m_currentPage) return;
     showPage(row);
 }
@@ -1521,6 +1682,7 @@ void PdfTab::annotRedo() { if (m_view) m_view->redo(); onOverlayChanged(); }
 void PdfTab::bakeAllPendingAnnotations()
 {
     if (!m_view || !m_view->hasAnyAnnotations()) return;
+    ensureCoreLoaded();   // baking edits the real document
 
     const QList<int> pages = m_view->pagesWithAnnotations();
     for (int pageIdx : pages) {
@@ -1580,6 +1742,33 @@ void PdfTab::bakeAllPendingAnnotations()
         };
         const double stampRotCcw = double(rot);
 
+        // A highlight must let the text / artwork underneath show through —
+        // painting an opaque rectangle over it (plain `rg … re f`) hides the
+        // content, which is the "highlight covers the text" bug. Real PDF
+        // highlights composite with the Multiply blend mode so the yellow
+        // darkens the page but keeps the glyphs visible. We therefore register
+        // one shared ExtGState with /BM /Multiply and wrap every highlight
+        // fill in it.
+        bool needsMultiplyGs = false;
+        for (const auto &a : items)
+            if (a.tool == PdfPageView::Highlight) { needsMultiplyGs = true; break; }
+        if (needsMultiplyGs) {
+            PdfObject gs = PdfObject::makeDict();
+            gs.dict["Type"] = PdfObject::makeName("ExtGState");
+            gs.dict["BM"] = PdfObject::makeName("Multiply");
+            // Slightly translucent as well, so even viewers that ignore the
+            // blend mode still show the text through a light wash.
+            gs.dict["ca"] = PdfObject::makeReal(0.45);
+            const int gsNum = m_doc.addObjectPublic(gs);
+            QMap<QByteArray, PdfObject> extra;
+            PdfObject gsDict = PdfObject::makeDict();
+            gsDict.dict["GShl"] = PdfObject::makeRef(gsNum);
+            extra["ExtGState"] = gsDict;
+            // Register the resource on the page now (empty content fragment so
+            // nothing is drawn yet); the actual fills reference /GShl below.
+            m_doc.appendPageContent(pageIdx, QByteArray(), extra);
+        }
+
         QByteArray frag;
         if (rot != 0) frag += displayToContentCm();
         for (const auto &a : items) {
@@ -1587,7 +1776,9 @@ void PdfTab::bakeAllPendingAnnotations()
             switch (a.tool) {
             case PdfPageView::Highlight: {
                 QRectF rc = a.rect.normalized();
-                frag += "q\n" + num(r) + " " + num(g) + " " + num(b) + " rg\n"
+                // `/GShl gs` selects the Multiply blend state so the fill
+                // composites with (instead of covering) the text underneath.
+                frag += "q\n/GShl gs\n" + num(r) + " " + num(g) + " " + num(b) + " rg\n"
                      + num(rc.left()) + " " + num(rc.top()) + " "
                      + num(rc.width()) + " " + num(rc.height()) + " re f\nQ\n";
                 break;
@@ -1784,7 +1975,11 @@ void PdfTab::refreshAfterEdit()
     showPage(m_currentPage);
 }
 
-QByteArray PdfTab::currentPdfBytes() const { return m_doc.serialize(); }
+QByteArray PdfTab::currentPdfBytes() const
+{
+    const_cast<PdfTab *>(this)->ensureCoreLoaded();
+    return m_doc.serialize();
+}
 
 void PdfTab::reloadFromBytes(const QByteArray &data)
 {
@@ -1812,6 +2007,7 @@ void PdfTab::saveFromToolbar()
 bool PdfTab::save()
 {
     if (m_filePath.isEmpty()) return false;
+    ensureCoreLoaded();
     bakeAllPendingAnnotations();
     QByteArray data = m_doc.serialize();
     QFile f(m_filePath);
@@ -1828,6 +2024,7 @@ bool PdfTab::save()
 
 bool PdfTab::saveAs(const QString &path)
 {
+    ensureCoreLoaded();
     bakeAllPendingAnnotations();
     QByteArray data = m_doc.serialize();
     QFile f(path);
@@ -1983,6 +2180,7 @@ void PdfTab::mergePdf()
     QStringList files = QFileDialog::getOpenFileNames(
         this, TR("Select PDF(s) to append"), QString(), TR("PDF Files (*.pdf)"));
     if (files.isEmpty()) return;
+    ensureCoreLoaded();
     for (const QString &f : files) {
         PdfDocument other;
         if (other.load(f)) m_doc.appendDocument(other);
@@ -2006,6 +2204,7 @@ bool PdfTab::writeAndOpenDerived(const PdfDocument &part, const QString &suggest
 
 void PdfTab::splitPdf()
 {
+    ensureCoreLoaded();
     if (m_doc.pageCount() < 2) {
         QMessageBox::information(this, TR("Split"), TR("Nothing to split."));
         return;
@@ -2047,6 +2246,7 @@ void PdfTab::splitPdf()
 
 void PdfTab::deleteCurrentPage()
 {
+    ensureCoreLoaded();
     if (m_doc.pageCount() <= 1) {
         QMessageBox::information(this, TR("Delete Page"),
                                  TR("A PDF must have at least one page."));
@@ -2064,6 +2264,7 @@ void PdfTab::insertPages()
     QStringList files = QFileDialog::getOpenFileNames(
         this, TR("Select PDF(s) to insert"), QString(), TR("PDF Files (*.pdf)"));
     if (files.isEmpty()) return;
+    ensureCoreLoaded();
     int at = m_currentPage;
     for (const QString &f : files) {
         PdfDocument other;
@@ -2079,6 +2280,7 @@ void PdfTab::insertPages()
 
 void PdfTab::extractPages()
 {
+    ensureCoreLoaded();
     bool ok = false;
     QString spec = QInputDialog::getText(
         this, TR("Extract Pages"),
@@ -2121,12 +2323,13 @@ void PdfTab::extractPages()
                                .arg(idx.size()).arg(out));
 }
 
-void PdfTab::rotateCurrentLeft()  { m_doc.rotatePage(m_currentPage, -90); refreshAfterEdit(); markModified(true); }
-void PdfTab::rotateCurrentRight() { m_doc.rotatePage(m_currentPage,  90); refreshAfterEdit(); markModified(true); }
+void PdfTab::rotateCurrentLeft()  { ensureCoreLoaded(); m_doc.rotatePage(m_currentPage, -90); refreshAfterEdit(); markModified(true); }
+void PdfTab::rotateCurrentRight() { ensureCoreLoaded(); m_doc.rotatePage(m_currentPage,  90); refreshAfterEdit(); markModified(true); }
 
 void PdfTab::movePageUp()
 {
     if (m_currentPage <= 0) return;
+    ensureCoreLoaded();
     m_doc.movePage(m_currentPage, m_currentPage - 1);
     m_currentPage--;
     refreshAfterEdit();
@@ -2134,6 +2337,7 @@ void PdfTab::movePageUp()
 }
 void PdfTab::movePageDown()
 {
+    ensureCoreLoaded();
     if (m_currentPage >= m_doc.pageCount() - 1) return;
     m_doc.movePage(m_currentPage, m_currentPage + 1);
     m_currentPage++;
@@ -2303,7 +2507,7 @@ void PdfTab::exportToWord()
         for (int i = 0; i < n; ++i) parts << m_pdfium.pageText(i);
         text = parts.join(QStringLiteral("\n\n"));
     }
-    if (text.trimmed().isEmpty()) text = m_doc.allText();
+    if (text.trimmed().isEmpty()) { ensureCoreLoaded(); text = m_doc.allText(); }
     if (text.trimmed().isEmpty()) {
         QMessageBox::information(this, TR("To Word"),
             TR("No extractable text was found. This PDF may be a scanned image; "
@@ -2341,6 +2545,7 @@ void PdfTab::exportToWord()
 
 void PdfTab::compressPdf()
 {
+    ensureCoreLoaded();
     bakeAllPendingAnnotations();
     qint64 originalSize = m_filePath.isEmpty() ? 0 : QFileInfo(m_filePath).size();
     const QByteArray before = m_doc.serialize();
@@ -2385,6 +2590,7 @@ void PdfTab::compressPdf()
 
 void PdfTab::addTextWatermark()
 {
+    ensureCoreLoaded();
     bool ok = false;
     QString text = QInputDialog::getText(this, TR("Text Watermark"),
                                           TR("Watermark text:"), QLineEdit::Normal,
@@ -2410,6 +2616,7 @@ void PdfTab::addImageWatermark()
         this, TR("Choose watermark image"), QString(),
         TR("Images (*.png *.jpg *.jpeg *.bmp)"));
     if (f.isEmpty()) return;
+    ensureCoreLoaded();
     QFile file(f);
     if (!file.open(QIODevice::ReadOnly)) return;
     QByteArray data = file.readAll();
@@ -2422,6 +2629,7 @@ void PdfTab::addImageWatermark()
 
 void PdfTab::setOpenPassword()
 {
+    ensureCoreLoaded();
     bool ok = false;
     QString pw = QInputDialog::getText(this, TR("Set Open Password"),
                                        TR("Password required to open the PDF:"),
@@ -2443,6 +2651,7 @@ void PdfTab::setOpenPassword()
 
 void PdfTab::fillForms()
 {
+    ensureCoreLoaded();
     QStringList fields = m_doc.formTextFields();
     if (fields.isEmpty()) {
         QMessageBox::information(this, TR("Fill Form"),

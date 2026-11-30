@@ -79,6 +79,17 @@ struct PdfPageInfo
     int rotation = 0;               // 0/90/180/270
 };
 
+// One entry of the document outline (a.k.a. bookmarks). Parsed from the PDF
+// /Outlines tree so the viewer can show a SumatraPDF-style collapsible
+// navigation panel. `page` is the 0-based page index the entry jumps to
+// (-1 when it could not be resolved); `children` is the nested sub-outline.
+struct PdfOutlineItem
+{
+    QString title;
+    int     page = -1;
+    QVector<PdfOutlineItem> children;
+};
+
 // A simple in-memory PDF document model built by parsing. Object numbers are
 // 1-based; index 0 is unused (the free list head in PDF).
 class PdfDocument
@@ -110,6 +121,10 @@ public:
     int pageCount() const { return m_pages.size(); }
     const QVector<PdfPageInfo> &pages() const { return m_pages; }
     PdfPageInfo pageInfo(int index) const;
+
+    // Document outline / bookmarks (top-level items; each may have children).
+    // Empty when the PDF carries no /Outlines tree. Resolved lazily and cached.
+    QVector<PdfOutlineItem> outline() const;
 
     // Resolve a possibly-indirect object to its concrete value.
     PdfObject resolve(const PdfObject &o) const;
@@ -196,6 +211,12 @@ public:
     // Encrypt the output with an open (user) password using RC4-128 standard
     // security. After this, serialize() emits an encrypted PDF.
     void encrypt(const QString &userPassword, const QString &ownerPassword = QString());
+
+    // Public wrapper over addObject() so callers (e.g. the annotation baker)
+    // can register an extra indirect object such as a shared ExtGState
+    // (/BM /Multiply for highlights) and then reference it from an appended
+    // content fragment. Returns the new object number.
+    int addObjectPublic(const PdfObject &o) { return addObject(o); }
 
     // Fill a simple AcroForm text field by its /T name with `value`.
     bool fillFormField(const QString &fieldName, const QString &value);

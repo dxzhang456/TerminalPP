@@ -1,4 +1,5 @@
 #include "pdf/pdfium.h"
+#include "pdf/pdfcore.h"   // for PdfOutlineItem
 
 #include <QCoreApplication>
 #include <QDir>
@@ -7,6 +8,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QProcessEnvironment>
+#include <functional>
 
 #ifdef Q_OS_WIN
 #  include <windows.h>
@@ -31,6 +33,9 @@ using FPDF_DOCUMENT = void *;
 using FPDF_PAGE     = void *;
 using FPDF_BITMAP   = void *;
 using FPDF_TEXTPAGE = void *;
+using FPDF_BOOKMARK = void *;
+using FPDF_DEST     = void *;
+using FPDF_ACTION   = void *;
 
 struct FPDF_LIBRARY_CONFIG_T {
     int version;
@@ -74,6 +79,14 @@ typedef int  (PDFIUM_CALL *Fn_TextGetText)(FPDF_TEXTPAGE, int, int, unsigned sho
 typedef int  (PDFIUM_CALL *Fn_TextGetCharBox)(FPDF_TEXTPAGE, int,
                                               double *, double *, double *, double *);
 typedef unsigned int (PDFIUM_CALL *Fn_TextGetUnicode)(FPDF_TEXTPAGE, int);
+// Bookmarks / outline + destination resolution.
+typedef FPDF_BOOKMARK (PDFIUM_CALL *Fn_BookmarkGetFirstChild)(FPDF_DOCUMENT, FPDF_BOOKMARK);
+typedef FPDF_BOOKMARK (PDFIUM_CALL *Fn_BookmarkGetNextSibling)(FPDF_DOCUMENT, FPDF_BOOKMARK);
+typedef unsigned long (PDFIUM_CALL *Fn_BookmarkGetTitle)(FPDF_BOOKMARK, void *, unsigned long);
+typedef FPDF_DEST     (PDFIUM_CALL *Fn_BookmarkGetDest)(FPDF_DOCUMENT, FPDF_BOOKMARK);
+typedef FPDF_ACTION   (PDFIUM_CALL *Fn_BookmarkGetAction)(FPDF_BOOKMARK);
+typedef FPDF_DEST     (PDFIUM_CALL *Fn_ActionGetDest)(FPDF_DOCUMENT, FPDF_ACTION);
+typedef int           (PDFIUM_CALL *Fn_DestGetDestPageIndex)(FPDF_DOCUMENT, FPDF_DEST);
 
 // ---------------------------------------------------------------------------
 // The loader: resolves pdfium.dll once, lazily, and thread-safely.
@@ -108,6 +121,13 @@ struct PdfiumApi
     Fn_TextGetText            TextGetText = nullptr;
     Fn_TextGetCharBox         TextGetCharBox = nullptr;
     Fn_TextGetUnicode         TextGetUnicode = nullptr;
+    Fn_BookmarkGetFirstChild  BookmarkGetFirstChild = nullptr;
+    Fn_BookmarkGetNextSibling BookmarkGetNextSibling = nullptr;
+    Fn_BookmarkGetTitle       BookmarkGetTitle = nullptr;
+    Fn_BookmarkGetDest        BookmarkGetDest = nullptr;
+    Fn_BookmarkGetAction      BookmarkGetAction = nullptr;
+    Fn_ActionGetDest          ActionGetDest = nullptr;
+    Fn_DestGetDestPageIndex   DestGetDestPageIndex = nullptr;
 };
 
 // Candidate locations for pdfium.dll, in priority order.
@@ -212,6 +232,13 @@ PdfiumApi *loadApi()
         api.TextGetText           = (Fn_TextGetText)           sym("FPDFText_GetText");
         api.TextGetCharBox        = (Fn_TextGetCharBox)        sym("FPDFText_GetCharBox");
         api.TextGetUnicode        = (Fn_TextGetUnicode)        sym("FPDFText_GetUnicode");
+        api.BookmarkGetFirstChild = (Fn_BookmarkGetFirstChild) sym("FPDFBookmark_GetFirstChild");
+        api.BookmarkGetNextSibling= (Fn_BookmarkGetNextSibling)sym("FPDFBookmark_GetNextSibling");
+        api.BookmarkGetTitle      = (Fn_BookmarkGetTitle)      sym("FPDFBookmark_GetTitle");
+        api.BookmarkGetDest       = (Fn_BookmarkGetDest)       sym("FPDFBookmark_GetDest");
+        api.BookmarkGetAction     = (Fn_BookmarkGetAction)     sym("FPDFBookmark_GetAction");
+        api.ActionGetDest         = (Fn_ActionGetDest)         sym("FPDFAction_GetDest");
+        api.DestGetDestPageIndex  = (Fn_DestGetDestPageIndex)  sym("FPDFDest_GetDestPageIndex");
 
         // The minimum set we cannot work without.
         const bool haveCore =
@@ -614,4 +641,68 @@ bool PdfiumRenderer::pageHasText(int index) const
         api->TextClosePage(tp);
     api->ClosePage(page);
     return n > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Document outline / bookmarks, read straight from PDFium (FPDFBookmark_*).
+//
+// This is the cheap, SumatraPDF-style way to get the table of contents: it
+// does NOT parse the whole file, it only walks the /Outlines tree lazily via
+// PDFium, so even a 500+ page document produces its bookmark tree instantly
+// and without the heavy memory cost of our built-in object-graph parser.
+// ---------------------------------------------------------------------------
+QVector<PdfOutlineItem> PdfiumRenderer::outline() const
+{
+    QVector<PdfOutlineItem> result;
+    PdfiumApi *api = loadApi();
+    if (!api->ok || !m_doc)
+        return result;
+    if (!api->BookmarkGetFirstChild || !api->BookmarkGetNextSibling
+        || !api->BookmarkGetTitle)
+        return result;
+
+    QMutexLocker lock(renderMutex());
+
+    auto titleOf = [&](FPDF_BOOKMARK bm) -> QString {
+        const unsigned long bytes = api->BookmarkGetTitle(bm, nullptr, 0);
+        if (bytes < 2) return QString();
+        QVector<unsigned short> buf(int(bytes / 2) + 1, 0);
+        api->BookmarkGetTitle(bm, buf.data(), bytes);
+        return QString::fromUtf16(
+            reinterpret_cast<const char16_t *>(buf.constData())).trimmed();
+    };
+    auto pageOf = [&](FPDF_BOOKMARK bm) -> int {
+        FPDF_DEST dest = api->BookmarkGetDest ? api->BookmarkGetDest(m_doc, bm)
+                                              : nullptr;
+        if (!dest && api->BookmarkGetAction && api->ActionGetDest) {
+            FPDF_ACTION act = api->BookmarkGetAction(bm);
+            if (act) dest = api->ActionGetDest(m_doc, act);
+        }
+        if (dest && api->DestGetDestPageIndex)
+            return api->DestGetDestPageIndex(m_doc, dest);
+        return -1;
+    };
+
+    // Depth-first walk with a recursion/visited guard against malformed trees.
+    int guard = 0;
+    std::function<QVector<PdfOutlineItem>(FPDF_BOOKMARK, int)> walk =
+        [&](FPDF_BOOKMARK parent, int depth) -> QVector<PdfOutlineItem> {
+        QVector<PdfOutlineItem> items;
+        if (depth > 32) return items;             // sane nesting limit
+        FPDF_BOOKMARK bm = api->BookmarkGetFirstChild(m_doc, parent);
+        int siblings = 0;
+        while (bm && siblings++ < 100000 && guard++ < 500000) {
+            PdfOutlineItem it;
+            it.title = titleOf(bm);
+            it.page = pageOf(bm);
+            it.children = walk(bm, depth + 1);
+            if (!it.title.isEmpty() || !it.children.isEmpty())
+                items.append(it);
+            bm = api->BookmarkGetNextSibling(m_doc, bm);
+        }
+        return items;
+    };
+
+    result = walk(nullptr, 0);
+    return result;
 }
