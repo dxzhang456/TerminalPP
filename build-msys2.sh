@@ -14,9 +14,6 @@
 #    bash build-msys2.sh build --target=win32   # build 32-bit (MinGW32)
 #    bash build-msys2.sh build --target=arm64   # build ARM64 (CLANGARM64)
 #
-#  For every target the matching portable OpenSSH-for-Windows under
-#  thirdparty/openssh/ is copied into dist/openssh/ so the SSH-server
-#  toggle in Terminal++ works out-of-the-box without administrator rights.
 #
 #  Prerequisites (run once in an MSYS2 shell):
 #     pacman -S --needed \
@@ -413,43 +410,13 @@ else
     echo "          (the viewer still works; pages fall back to the built-in engine)"
 fi
 
-# ---- 4b2) pre-create default host-this-PC folders ---------------------------
-# The Share Folder toggle defaults to <TerminalPP.exe>/sharefolder and the SSH
-# Server toggle defaults to <TerminalPP.exe>/home. These folders are normally
-# created on-demand when the user ticks the matching menu entry, but we make
-# them visible in dist/ up front so the shipped layout is self-documenting
-# ("here is where the SMB share lives", "here is where SSH sessions land").
-# A .keep sentinel keeps the directories around when the tree is zipped or
-# synced via tools that drop empty folders.
+# ---- 4b2) pre-create the default Share Folder directory ---------------------
+# The Share Folder toggle defaults to <TerminalPP.exe>/sharefolder. The folder
+# is normally created on-demand when the user ticks the menu entry, but we make
+# it visible in dist/ up front so the shipped layout is self-documenting. A
+# .keep sentinel keeps the directory around when the tree is zipped.
 mkdir -p "$DIST/sharefolder"
-mkdir -p "$DIST/home"
-for d in "$DIST/sharefolder" "$DIST/home"; do
-    [ -f "$d/.keep" ] || : > "$d/.keep"
-done
-
-# ---- 4c) bundle portable OpenSSH for this target ----------------------------
-# Terminal++'s "SSH Server (./home)" toggle looks for a bundled sshd.exe next
-# to the program (in dist/openssh/) and spawns it in user mode on port 2222
-# — no Administrator required. We ship the matching portable OpenSSH for the
-# target arch from thirdparty/openssh/OpenSSH-<Variant>/.
-OPENSSH_SRC="$PROJ/thirdparty/openssh/$OPENSSH_SUBDIR"
-if [ -d "$OPENSSH_SRC" ]; then
-    mkdir -p "$DIST/openssh"
-    # Copy only the files Terminal++ needs at run time: sshd.exe, ssh-keygen,
-    # sftp-server (so SFTP subsystem works) and the libcrypto that both depend
-    # on. We skip the install-sshd.ps1 helpers because they target admin setup.
-    for f in sshd.exe ssh-keygen.exe sftp-server.exe ssh-shellhost.exe \
-             ssh-sk-helper.exe libcrypto.dll sshd_config_default moduli \
-             LICENSE.txt NOTICE.txt ; do
-        src="$OPENSSH_SRC/$f"
-        [ -f "$src" ] && cp "$src" "$DIST/openssh/"
-    done
-    echo "  openssh: $DIST/openssh/ (from $OPENSSH_SRC)"
-else
-    echo "  openssh: NOT bundled — thirdparty/openssh/$OPENSSH_SUBDIR/ missing"
-    echo "           (the SSH-server toggle still works via the system sshd or"
-    echo "           by dropping an OpenSSH distribution into dist/openssh/)"
-fi
+[ -f "$DIST/sharefolder/.keep" ] || : > "$DIST/sharefolder/.keep"
 
 cd "$DIST"
 echo "DONE. Portable build in: $DIST/TerminalPP.exe  ($(ls *.dll | wc -l) DLLs bundled, target=$TARGET)"

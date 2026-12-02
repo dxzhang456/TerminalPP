@@ -552,13 +552,8 @@ void MainWindow::rebuildCloudMenu()
     connect(m_actShareFolder, &QAction::toggled,
             this, &MainWindow::toggleShareFolder);
 
-    m_actSshServer = m_cloudMenu->addAction(QString());
-    m_actSshServer->setCheckable(true);
-    connect(m_actSshServer, &QAction::toggled,
-            this, &MainWindow::toggleSshServer);
-
     refreshHostActionLabels();    // fills in text/tooltips from the settings
-    refreshHostToggleStates();    // ticks the checkbox if sshd/share is live
+    refreshHostToggleStates();    // ticks the checkbox if the share is live
 
     m_cloudMenu->addSeparator();
 
@@ -2568,14 +2563,12 @@ void MainWindow::loadPreferences()
     if (m_themeManager.themeNames().contains(theme))
         applyThemeByName(theme);
 
-    // ---- Host-this-PC settings (Share Folder / SSH Server) --------------
-    // Defaults map to the app's own /share and /home subdirectories but the
-    // user can override them (plus the SMB share name, SSH port, username
-    // and password) in the configure dialog opened by the menu toggles.
+    // ---- Host-this-PC settings (Share Folder) --------------------------
+    // Defaults map to the app's own /sharefolder subdirectory but the user
+    // can override it (plus the SMB share name) in the configure dialog
+    // opened by the menu toggle.
     const QString defShareDir = QDir(QCoreApplication::applicationDirPath())
                                     .absoluteFilePath(QStringLiteral("sharefolder"));
-    const QString defHomeDir  = QDir(QCoreApplication::applicationDirPath())
-                                    .absoluteFilePath(QStringLiteral("home"));
     m_shareDir   = s.value(QStringLiteral("host/shareDir"), defShareDir).toString();
     m_shareName  = s.value(QStringLiteral("host/shareName"),
                            QStringLiteral("Share")).toString();
@@ -2583,19 +2576,10 @@ void MainWindow::loadPreferences()
     m_sharePasswordEnc  = s.value(QStringLiteral("host/sharePasswordEnc")).toString();
     m_sharePort         = static_cast<quint16>(
         s.value(QStringLiteral("host/sharePort"), 445).toUInt());
-    m_sshHomeDir = s.value(QStringLiteral("host/sshHomeDir"), defHomeDir).toString();
-    m_sshPort    = static_cast<quint16>(
-        s.value(QStringLiteral("host/sshPort"), 2222).toUInt());
-    m_sshUser    = s.value(QStringLiteral("host/sshUser")).toString();
-    m_sshPasswordEnc = s.value(QStringLiteral("host/sshPasswordEnc")).toString();
 
-    // Make sure the default host-this-PC folders exist on disk so the user
-    // sees them in Explorer even before they toggle the Share/SSH entries
-    // for the first time (the build-msys2.sh deploy step does the same for
-    // shipped dist/ builds; this is the matching runtime safety net for
-    // launches that bypassed the build step).
+    // Make sure the default share folder exists on disk so the user sees it
+    // in Explorer even before they toggle the Share entry for the first time.
     QDir().mkpath(m_shareDir);
-    QDir().mkpath(m_sshHomeDir);
 
     // Push the restored values into the (already-built) menu entries so the
     // Connect menu is immediately correct on first paint.
@@ -2616,14 +2600,6 @@ void MainWindow::refreshHostActionLabels()
                "other devices on this subnet can connect to it.")
                 .arg(m_shareName, QDir::toNativeSeparators(m_shareDir)));
     }
-    if (m_actSshServer) {
-        const QString text = TR("SSH Server (port %1)").arg(m_sshPort);
-        m_actSshServer->setText(text);
-        m_actSshServer->setToolTip(
-            TR("Run an SSH server on port %1 with %2 as the default landing "
-               "directory so other devices can SSH into this PC.")
-                .arg(m_sshPort).arg(QDir::toNativeSeparators(m_sshHomeDir)));
-    }
 }
 
 void MainWindow::refreshHostToggleStates()
@@ -2640,23 +2616,6 @@ void MainWindow::refreshHostToggleStates()
         m_actShareFolder->blockSignals(true);
         m_actShareFolder->setChecked(live);
         m_actShareFolder->blockSignals(false);
-    }
-
-    // The SSH Server entry is ticked iff either our spawned sshd child is
-    // alive, OR the system "sshd" service reports STATE=RUNNING.
-    if (m_actSshServer) {
-        bool live = false;
-        if (m_sshdProc && m_sshdProc->state() != QProcess::NotRunning) {
-            live = true;
-        } else {
-            bool ok = false;
-            const QString svc = runWinCmd({"sc.exe", "query", "sshd"}, &ok);
-            if (ok && svc.contains("RUNNING", Qt::CaseInsensitive))
-                live = true;
-        }
-        m_actSshServer->blockSignals(true);
-        m_actSshServer->setChecked(live);
-        m_actSshServer->blockSignals(false);
     }
 #endif
 }
@@ -2728,71 +2687,6 @@ bool MainWindow::configureShareFolder()
     s.setValue(QStringLiteral("host/sharePort"),        m_sharePort);
     s.remove(QStringLiteral("host/shareUser"));
     s.remove(QStringLiteral("host/sharePasswordEnc"));
-    refreshHostActionLabels();
-    return true;
-}
-
-bool MainWindow::configureSshServer()
-{
-    QDialog dlg(this);
-    dlg.setWindowTitle(TR("SSH Server"));
-    dlg.setMinimumWidth(900);   // 3× the natural width so long paths fit
-    auto *form = new QFormLayout(&dlg);
-
-    auto *edDir = new QLineEdit(m_sshHomeDir, &dlg);
-    auto *btnBrowse = new QPushButton(TR("Browse..."), &dlg);
-    auto *rowDir = new QHBoxLayout();
-    rowDir->addWidget(edDir, 1); rowDir->addWidget(btnBrowse);
-    connect(btnBrowse, &QPushButton::clicked, &dlg, [&]() {
-        const QString d = QFileDialog::getExistingDirectory(&dlg,
-            TR("Session root directory"), edDir->text());
-        if (!d.isEmpty()) edDir->setText(QDir::toNativeSeparators(d));
-    });
-
-    auto *spPort = new QSpinBox(&dlg);
-    spPort->setRange(1, 65535);
-    spPort->setValue(m_sshPort);
-
-    auto *edUser = new QLineEdit(m_sshUser, &dlg);
-    auto *edPwd  = new QLineEdit(&dlg);
-    edPwd->setEchoMode(QLineEdit::Password);
-    // We never re-display the stored encrypted password — the field starts
-    // empty and is only written if the user types a new one.
-    edPwd->setPlaceholderText(m_sshPasswordEnc.isEmpty() ? QString()
-                                                         : TR("(unchanged)"));
-
-    form->addRow(TR("Session root directory:"), rowDir);
-    form->addRow(TR("Port:"), spPort);
-    form->addRow(TR("Username (optional):"), edUser);
-    form->addRow(TR("Password (optional):"), edPwd);
-
-    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    form->addRow(bb);
-
-    if (dlg.exec() != QDialog::Accepted) return false;
-    const QString newDir = edDir->text().trimmed();
-    if (newDir.isEmpty()) {
-        QMessageBox::warning(this, TR("SSH Server"),
-            TR("The session root directory is required."));
-        return false;
-    }
-    m_sshHomeDir = newDir;
-    m_sshPort    = static_cast<quint16>(spPort->value());
-    m_sshUser    = edUser->text().trimmed();
-    // Only overwrite the password when a new one was typed in. (Password
-    // storage here is plain QSettings — we deliberately don't treat this
-    // field as a hard security boundary, since the sshd we spawn
-    // authenticates against the Windows user, not against this value.)
-    if (!edPwd->text().isEmpty())
-        m_sshPasswordEnc = edPwd->text();
-
-    QSettings s;
-    s.setValue(QStringLiteral("host/sshHomeDir"),    m_sshHomeDir);
-    s.setValue(QStringLiteral("host/sshPort"),       m_sshPort);
-    s.setValue(QStringLiteral("host/sshUser"),       m_sshUser);
-    s.setValue(QStringLiteral("host/sshPasswordEnc"),m_sshPasswordEnc);
     refreshHostActionLabels();
     return true;
 }
@@ -3313,260 +3207,6 @@ void MainWindow::toggleShareFolder(bool on)
     QMessageBox::information(this, TR("Share Folder"),
         TR("Built-in share-folder hosting is only implemented on Windows. "
            "Run a local Samba server to achieve the same on Linux/macOS."));
-#endif
-}
-
-#ifdef Q_OS_WIN
-// Look for a portable OpenSSH-for-Windows distribution bundled alongside
-// TerminalPP.exe. Returns the full path to sshd.exe if found, otherwise
-// an empty string. Supported layouts:
-//   dist/
-//     TerminalPP.exe
-//     openssh/sshd.exe              <-- preferred layout
-//     openssh/bin/sshd.exe          <-- MSYS/MinGW layout
-//     OpenSSH/sshd.exe              <-- Win32-OpenSSH release ZIP layout
-static QString findBundledSshd()
-{
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList candidates = {
-        QDir(appDir).absoluteFilePath(QStringLiteral("openssh/sshd.exe")),
-        QDir(appDir).absoluteFilePath(QStringLiteral("openssh/bin/sshd.exe")),
-        QDir(appDir).absoluteFilePath(QStringLiteral("OpenSSH/sshd.exe")),
-    };
-    for (const QString &p : candidates)
-        if (QFileInfo::exists(p)) return QDir::toNativeSeparators(p);
-    return QString();
-}
-
-// Write a self-contained user-mode sshd_config in <appDir>/openssh/ and make
-// sure a host key exists. Returns the config path on success, empty on error.
-static QString prepareUserModeSshdConfig(const QString &sshdExe,
-                                         const QString &homeDir,
-                                         quint16 port)
-{
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QString cfgDir = QDir(appDir).absoluteFilePath(QStringLiteral("openssh"));
-    QDir().mkpath(cfgDir);
-    const QString cfgFile = QDir(cfgDir).absoluteFilePath(QStringLiteral("sshd_config_terminalpp"));
-    const QString keyFile = QDir(cfgDir).absoluteFilePath(QStringLiteral("ssh_host_ed25519_key"));
-
-    // Generate the host key on first use via ssh-keygen (ships next to sshd.exe).
-    if (!QFileInfo::exists(keyFile)) {
-        QString keygen = QDir(QFileInfo(sshdExe).absolutePath())
-                             .absoluteFilePath(QStringLiteral("ssh-keygen.exe"));
-        if (!QFileInfo::exists(keygen)) {
-            // Fallback: try PATH (Windows 10/11 ships ssh-keygen).
-            keygen = QStringLiteral("ssh-keygen.exe");
-        }
-        QProcess kg;
-        kg.start(keygen, QStringList{"-q", "-f", keyFile, "-N", "", "-t", "ed25519"});
-        kg.waitForFinished(15000);
-        if (!QFileInfo::exists(keyFile))
-            return QString();   // keygen failed
-    }
-
-    // Minimal user-mode sshd_config: listen on the given port, allow password
-    // authentication for the current Windows user, use ./home as the session
-    // root (ChrootDirectory requires admin — we just set ForceCommand cd and
-    // rely on the user's shell to start there).
-    QFile f(cfgFile);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-        return QString();
-    QTextStream s(&f);
-    s << "# Terminal++ user-mode sshd config (auto-generated)\n";
-    s << "Port " << port << "\n";
-    // Bind to ALL interfaces (both IPv4 and IPv6) so other devices on the LAN
-    // can reach it — a single "ListenAddress 0.0.0.0" only covers IPv4 and on
-    // some setups the default bind ended up loopback-only.
-    s << "ListenAddress 0.0.0.0\n";
-    s << "ListenAddress ::\n";
-    s << "HostKey " << QDir::toNativeSeparators(keyFile) << "\n";
-    s << "PasswordAuthentication yes\n";
-    s << "PubkeyAuthentication yes\n";
-    s << "PermitRootLogin yes\n";
-    s << "PermitEmptyPasswords no\n";
-    // StrictModes must be OFF: the auto-generated host key lives in a user
-    // directory whose permissions won't satisfy sshd's strict ownership check,
-    // which would otherwise make every connection fail at the handshake.
-    s << "StrictModes no\n";
-    s << "UsePAM no\n";
-    s << "Subsystem sftp internal-sftp\n";
-    // Land logged-in users in TerminalPP's ./home by default. Use cmd.exe as
-    // the shell explicitly so the session has a working console even when the
-    // machine's default shell association is unusual.
-    s << "Match all\n";
-    s << "    ForceCommand cmd.exe /k cd /d \""
-      << QDir::toNativeSeparators(homeDir) << "\"\n";
-    f.close();
-    return cfgFile;
-}
-#endif
-
-void MainWindow::toggleSshServer(bool on)
-{
-#ifdef Q_OS_WIN
-    if (on) {
-        if (!configureSshServer()) {
-            m_actSshServer->blockSignals(true);
-            m_actSshServer->setChecked(false);
-            m_actSshServer->blockSignals(false);
-            return;
-        }
-        QDir().mkpath(m_sshHomeDir);
-        const QString homeDir = QDir::toNativeSeparators(m_sshHomeDir);
-        const quint16 kPort = m_sshPort;
-
-        // Prefer a portable OpenSSH that ships alongside TerminalPP.exe.
-        // Spawning it in user mode on a non-privileged port (>= 1024) means
-        // no Administrator and no system service are required. The classic
-        // Windows OpenSSH Server service is used only as a fallback when no
-        // bundled sshd is found.
-        const QString sshd = findBundledSshd();
-        if (!sshd.isEmpty()) {
-            if (m_sshdProc && m_sshdProc->state() != QProcess::NotRunning) {
-                statusBar()->showMessage(TR("SSH server is already running."), 4000);
-                return;
-            }
-            const QString cfg = prepareUserModeSshdConfig(sshd, homeDir, kPort);
-            if (cfg.isEmpty()) {
-                m_actSshServer->blockSignals(true);
-                m_actSshServer->setChecked(false);
-                m_actSshServer->blockSignals(false);
-                QMessageBox::warning(this, TR("SSH Server"),
-                    TR("Could not generate an sshd host key.\n\n"
-                       "Make sure ssh-keygen.exe sits next to sshd.exe, "
-                       "or install it separately so it is reachable via PATH."));
-                return;
-            }
-            if (!m_sshdProc) m_sshdProc = new QProcess(this);
-            m_sshdProc->setProgram(sshd);
-            m_sshdProc->setArguments({"-D", "-f", cfg, "-e"});
-            m_sshdProc->setProcessChannelMode(QProcess::MergedChannels);
-            m_sshdProc->start();
-            if (!m_sshdProc->waitForStarted(5000)) {
-                m_actSshServer->blockSignals(true);
-                m_actSshServer->setChecked(false);
-                m_actSshServer->blockSignals(false);
-                QMessageBox::warning(this, TR("SSH Server"),
-                    TR("Could not start the bundled sshd.exe:\n%1")
-                        .arg(m_sshdProc->errorString()));
-                return;
-            }
-            // Give sshd a moment to bind, then verify it is actually listening
-            // and did not exit immediately (e.g. bad host-key perms). If the
-            // child died, surface its own output so the cause is visible.
-            m_sshdProc->waitForReadyRead(800);
-            if (m_sshdProc->state() == QProcess::NotRunning) {
-                const QString out = QString::fromLocal8Bit(m_sshdProc->readAll());
-                m_actSshServer->blockSignals(true);
-                m_actSshServer->setChecked(false);
-                m_actSshServer->blockSignals(false);
-                QMessageBox::warning(this, TR("SSH Server"),
-                    TR("The bundled sshd.exe exited immediately:\n%1")
-                        .arg(out.isEmpty() ? m_sshdProc->errorString() : out));
-                return;
-            }
-
-            // Open the inbound firewall port so OTHER devices on the subnet can
-            // actually reach the server. Without this the sshd listens fine but
-            // Windows Firewall silently drops every incoming connection — the
-            // #1 reason "another PC can't connect". The rule is per-port and
-            // best-effort (adding a firewall rule may need elevation; if it
-            // fails we still tell the user how to open the port manually).
-            {
-                bool fwOk = false;
-                const QString ruleName =
-                    QStringLiteral("TerminalPP SSH %1").arg(kPort);
-                // Remove any stale rule with the same name first (ignore errors).
-                runWinCmd({"netsh.exe", "advfirewall", "firewall", "delete", "rule",
-                           "name=" + ruleName}, nullptr);
-                runWinCmd({"netsh.exe", "advfirewall", "firewall", "add", "rule",
-                           "name=" + ruleName, "dir=in", "action=allow",
-                           "protocol=TCP",
-                           "localport=" + QString::number(kPort)}, &fwOk);
-            }
-
-            QString addresses = localIpv4Addresses().join(QStringLiteral(", "));
-            if (addresses.isEmpty()) addresses = QStringLiteral("<this PC's IP>");
-            statusBar()->showMessage(
-                TR("SSH server running on port %1 (user mode — no Administrator "
-                   "needed). From another device on the same subnet, connect "
-                   "with  ssh -p %1 <user>@%2  —  session root: ./home")
-                    .arg(kPort).arg(addresses), 15000);
-            return;
-        }
-
-        // No bundled sshd — fall back to the system "sshd" service (admin).
-        bool ok = false;
-        const QString svc = runWinCmd({"sc.exe", "query", "sshd"}, &ok);
-        if (!ok || svc.contains("does not exist", Qt::CaseInsensitive)
-                || svc.contains("1060", Qt::CaseInsensitive)) {
-            m_actSshServer->blockSignals(true);
-            m_actSshServer->setChecked(false);
-            m_actSshServer->blockSignals(false);
-            QMessageBox::information(this, TR("SSH Server"),
-                TR("No SSH server is available on this PC.\n\n"
-                   "Option A (recommended, no Administrator):\n"
-                   "  1) Download \"OpenSSH-Win64.zip\" from "
-                   "https://github.com/PowerShell/Win32-OpenSSH/releases\n"
-                   "  2) Extract its contents into an \"openssh\" folder "
-                   "next to TerminalPP.exe (so you get openssh/sshd.exe).\n"
-                   "  3) Enable this checkbox again — Terminal++ will spawn "
-                   "sshd.exe itself on port 2222, no Administrator required.\n\n"
-                   "Option B: install the Windows OpenSSH Server optional "
-                   "feature (Settings → Apps → Optional features → "
-                   "\"OpenSSH Server\"); Terminal++ will then start the "
-                   "system service via UAC the next time you enable this."));
-            return;
-        }
-        bool startedOk = false;
-        const QString out = runWinCmd({"sc.exe", "start", "sshd"}, &startedOk);
-        if (!startedOk && !out.contains("1056", Qt::CaseInsensitive) /* already running */) {
-            m_actSshServer->blockSignals(true);
-            m_actSshServer->setChecked(false);
-            m_actSshServer->blockSignals(false);
-            QMessageBox box(QMessageBox::Warning, TR("SSH Server"),
-                TR("Could not start the sshd service.\n\n"
-                   "Starting a Windows service needs Administrator rights. "
-                   "Click \"Elevate & Retry\" to re-launch Terminal++ "
-                   "with the UAC prompt and try again.\n"
-                   "\nCommand output:\n%1").arg(out), QMessageBox::NoButton, this);
-            QPushButton *elevate = box.addButton(TR("Elevate && Retry"),
-                                                QMessageBox::AcceptRole);
-            box.addButton(QMessageBox::Close);
-            box.exec();
-            if (box.clickedButton() == elevate) {
-                if (relaunchAsAdmin()) qApp->quit();
-            }
-            return;
-        }
-        QString addresses = localIpv4Addresses().join(QStringLiteral(", "));
-        if (addresses.isEmpty()) addresses = QStringLiteral("<this PC's IP>");
-        statusBar()->showMessage(
-            TR("SSH server running. From another device on the same subnet, "
-               "connect to ssh <user>@%1 (default port 22). Session root: ./home")
-                .arg(addresses), 10000);
-    } else {
-        // If we spawned a portable sshd, terminate it; otherwise stop the
-        // system service.
-        if (m_sshdProc && m_sshdProc->state() != QProcess::NotRunning) {
-            m_sshdProc->terminate();
-            if (!m_sshdProc->waitForFinished(3000))
-                m_sshdProc->kill();
-        } else {
-            bool ok = false;
-            runWinCmd({"sc.exe", "stop", "sshd"}, &ok);
-        }
-        statusBar()->showMessage(TR("SSH server stopped."), 4000);
-    }
-#else
-    Q_UNUSED(on);
-    m_actSshServer->blockSignals(true);
-    m_actSshServer->setChecked(false);
-    m_actSshServer->blockSignals(false);
-    QMessageBox::information(this, TR("SSH Server"),
-        TR("Built-in SSH-server hosting is only implemented on Windows. "
-           "Use the system OpenSSH server on Linux/macOS instead."));
 #endif
 }
 
