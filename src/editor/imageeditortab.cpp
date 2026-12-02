@@ -1018,6 +1018,39 @@ void ImageEditorTab::autoCutout()
     emit statusMessage(TRi("Background removed (auto cutout)."));
 }
 
+// Ask the user for the watermark direction and return the rotation angle in
+// degrees (clockwise-positive, matching QPainter::rotate). Returns true on OK.
+//   横向 Horizontal   =   0°
+//   竖向 Vertical     =  90°
+//   左斜上 Diagonal ↖ =  45°   (text rises toward the upper-left)
+//   右斜上 Diagonal ↗ = -45°   (text rises toward the upper-right, the classic)
+static bool askWatermarkAngle(QWidget *parent, double *angleOut)
+{
+    // Use the project's runtime translator (I18n) so the dialog follows the
+    // selected UI language, like the rest of the app.
+    const QStringList dirs = {
+        TRi("Horizontal"),
+        TRi("Vertical"),
+        TRi("Diagonal up-left"),
+        TRi("Diagonal up-right"),
+    };
+    bool ok = false;
+    const QString choice = QInputDialog::getItem(
+        parent, TRi("Watermark Direction"),
+        TRi("Direction:"), dirs, 3 /*default: up-right*/,
+        false, &ok);
+    if (!ok) return false;
+    const int idx = dirs.indexOf(choice);
+    switch (idx) {
+    case 0: *angleOut = 0.0;   break;   // horizontal
+    case 1: *angleOut = 90.0;  break;   // vertical
+    case 2: *angleOut = 45.0;  break;   // up-left ↖
+    case 3: *angleOut = -45.0; break;   // up-right ↗
+    default: *angleOut = -45.0; break;
+    }
+    return true;
+}
+
 // --- watermark ---
 void ImageEditorTab::addTextWatermark()
 {
@@ -1025,6 +1058,8 @@ void ImageEditorTab::addTextWatermark()
     const QString text = QInputDialog::getText(this, TRi("Text Watermark"),
         TRi("Watermark text:"), QLineEdit::Normal, "Terminal++", &ok);
     if (!ok || text.isEmpty()) return;
+    double angle = -30.0;
+    if (!askWatermarkAngle(this, &angle)) return;
     pushUndo();
     QImage img = m_canvas->image();
     QPainter p(&img);
@@ -1033,11 +1068,14 @@ void ImageEditorTab::addTextWatermark()
     f.setPixelSize(qMax(16, img.width()/16));
     p.setFont(f);
     p.setPen(QColor(255,255,255,140));
-    // Tile diagonally across the image.
-    p.rotate(-30);
+    // Tile across the image in the chosen direction.
+    p.rotate(angle);
     const int step = f.pixelSize()*6;
-    for (int y=-img.height(); y<img.height()*2; y+=step)
-        for (int x=-img.width(); x<img.width()*2; x+=step*2)
+    // Tile over a generous range so the rotated grid still covers the whole
+    // (un-rotated) image for every direction.
+    const int span = img.width() + img.height();
+    for (int y=-span; y<span*2; y+=step)
+        for (int x=-span; x<span*2; x+=step*2)
             p.drawText(x, y, text);
     setImage(img);
 }
@@ -1049,14 +1087,23 @@ void ImageEditorTab::addImageWatermark()
     if (path.isEmpty()) return;
     QImage wm(path);
     if (wm.isNull()) return;
+    double angle = 0.0;
+    if (!askWatermarkAngle(this, &angle)) return;
     pushUndo();
     QImage img = m_canvas->image();
-    // Scale watermark to ~1/5 of the image width, place bottom-right.
+    // Scale watermark to ~1/5 of the image width.
     const int w = qMax(32, img.width()/5);
     wm = wm.scaledToWidth(w, Qt::SmoothTransformation);
+    // Rotate the watermark image itself to the chosen direction, then centre
+    // it on the page so every orientation stays fully visible.
+    if (!qFuzzyIsNull(angle)) {
+        QTransform tr; tr.rotate(angle);
+        wm = wm.transformed(tr, Qt::SmoothTransformation);
+    }
     QPainter p(&img);
     p.setOpacity(0.6);
-    p.drawImage(img.width()-wm.width()-12, img.height()-wm.height()-12, wm);
+    p.drawImage((img.width() - wm.width()) / 2,
+                (img.height() - wm.height()) / 2, wm);
     setImage(img);
 }
 

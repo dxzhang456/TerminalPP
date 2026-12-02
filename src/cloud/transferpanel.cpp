@@ -131,26 +131,38 @@ TransferPanel::TransferPanel(QWidget *parent) : QWidget(parent)
     m_tree->setAlternatingRowColors(true);
     m_tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
-    // Column widths: the Name column used to Stretch (eating all spare space);
-    // the user asked to SHORTEN Name and DOUBLE the Progress column while
-    // leaving everything else unchanged. So: Name becomes a fixed, compact
-    // interactive column, Progress stretches to take all remaining width
-    // (which, with the other fixed columns, makes it roughly twice as wide as
-    // it was before), and the rest keep their content-based sizing.
+    // Column widths, expressed as multiples of the "Type" column width, where
+    // one unit = the width of two Chinese characters in the current font:
+    //   Type (类型)     = 1 unit
+    //   Cloud (云盘)    = 4 units
+    //   Size (大小)     = 2 units
+    //   Progress (进度) = 5 units
+    //   Speed (速度)    = 2 units
+    //   Status (状态)   = 2 units
+    //   Name (名称)     = the remaining space (stretch)
     {
         QHeaderView *hdr = m_tree->header();
-        hdr->setSectionResizeMode(ColDir,      QHeaderView::ResizeToContents);
-        hdr->setSectionResizeMode(ColName,     QHeaderView::Interactive);
-        hdr->setSectionResizeMode(ColDrive,    QHeaderView::ResizeToContents);
-        hdr->setSectionResizeMode(ColSize,     QHeaderView::ResizeToContents);
-        hdr->setSectionResizeMode(ColProgress, QHeaderView::Stretch);
-        hdr->setSectionResizeMode(ColSpeed,    QHeaderView::ResizeToContents);
-        hdr->setSectionResizeMode(ColState,    QHeaderView::ResizeToContents);
-        // Compact, shortened Name column (was effectively ~250+ px when it
-        // stretched); 140 px keeps the file name readable but hands the freed
-        // space to the (now stretching) Progress column.
-        m_tree->setColumnWidth(ColName, 140);
-        hdr->setMinimumSectionSize(40);
+        // One unit = width of two CJK characters (use a wide ideograph so the
+        // measurement is robust across fonts).
+        const int unit = qMax(28, m_tree->fontMetrics()
+                                  .horizontalAdvance(QStringLiteral("中中")) + 10);
+
+        // Name takes all leftover width; everything else is fixed.
+        hdr->setSectionResizeMode(ColName,     QHeaderView::Stretch);
+        hdr->setSectionResizeMode(ColDir,      QHeaderView::Fixed);
+        hdr->setSectionResizeMode(ColDrive,    QHeaderView::Fixed);
+        hdr->setSectionResizeMode(ColSize,     QHeaderView::Fixed);
+        hdr->setSectionResizeMode(ColProgress, QHeaderView::Fixed);
+        hdr->setSectionResizeMode(ColSpeed,    QHeaderView::Fixed);
+        hdr->setSectionResizeMode(ColState,    QHeaderView::Fixed);
+
+        hdr->setMinimumSectionSize(unit);
+        m_tree->setColumnWidth(ColDir,      unit * 1);   // Type  类型
+        m_tree->setColumnWidth(ColDrive,    unit * 4);   // Cloud 云盘
+        m_tree->setColumnWidth(ColSize,     unit * 2);   // Size  大小
+        m_tree->setColumnWidth(ColProgress, unit * 5);   // Progress 进度
+        m_tree->setColumnWidth(ColSpeed,    unit * 2);   // Speed 速度
+        m_tree->setColumnWidth(ColState,    unit * 2);   // Status 状态
     }
     connect(m_tree, &QTreeWidget::customContextMenuRequested,
             this, &TransferPanel::onContextMenu);

@@ -894,9 +894,16 @@ QImage renderTextToImage(const QString &text, QFont font, const QColor &color,
 }
 
 QImage renderWatermarkToImage(const QString &text, double pageWpts, double pageHpts,
-                              double fontSize, const QColor &color, double opacity)
+                              double fontSize, const QColor &color, double opacity,
+                              double angleDeg = -45.0)
 {
-    const double k = 2.0;
+    // Match the image-editor text-watermark look: the string is TILED in a
+    // repeating grid across the whole page at the chosen angle (instead of a
+    // single centred label), with a comparable font size. The grid is drawn
+    // in the rotated coordinate space and spans a generous range so every
+    // direction (horizontal / vertical / the two diagonals) fully covers the
+    // page.
+    const double k = 2.0;                 // super-sample for crisp text
     const int W = qMax(1, int(pageWpts * k));
     const int H = qMax(1, int(pageHpts * k));
     QImage img(W, H, QImage::Format_ARGB32_Premultiplied);
@@ -904,17 +911,82 @@ QImage renderWatermarkToImage(const QString &text, double pageWpts, double pageH
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
+
     QColor c = color; c.setAlphaF(opacity);
     p.setPen(c);
-    QFont f = pickCJKFont(fontSize * k, true);
+    // Font size scaled to the page like the image editor (~page width / 16),
+    // but never smaller than the caller's requested size.
+    QFont f = pickCJKFont(qMax(fontSize, pageWpts / 16.0) * k, true);
     p.setFont(f);
-    p.translate(W / 2.0, H / 2.0);
-    p.rotate(-30);
+
     QFontMetricsF fm(f);
-    QRectF br = fm.boundingRect(text);
-    p.drawText(QPointF(-br.width() / 2.0, br.height() / 4.0), text);
+    const double textW = fm.horizontalAdvance(text);
+    const double textH = fm.height();
+    // Horizontal gap between tiles ~ one-and-a-half text widths; vertical gap
+    // ~ six line heights (same feel as the image editor's step = size*6).
+    const double stepX = qMax(40.0, textW * 1.6);
+    const double stepY = qMax(40.0, textH * 2.5);
+
+    p.translate(W / 2.0, H / 2.0);
+    p.rotate(angleDeg);           // direction chosen by the user
+
+    // Tile over a range large enough that, after rotation, the grid still
+    // covers the whole (un-rotated) page for any angle.
+    const double span = (W + H);
+    for (double y = -span; y < span; y += stepY)
+        for (double x = -span; x < span; x += stepX)
+            p.drawText(QPointF(x, y), text);
     p.end();
-    return img;
+    // stampQImage places this bitmap into PDF content space, which flips the
+    // Y axis — that mirror would otherwise turn the (correctly oriented)
+    // horizontal text upside-down. Pre-flip vertically here so the on-page
+    // result reads the right way up for every direction.
+    return img.flipped(Qt::Vertical);
+}
+
+// Ask the user for the watermark direction and return the rotation angle in
+// degrees (clockwise-positive, matching QPainter::rotate). Returns true on OK.
+//   横向 Horizontal   =   0°
+//   竖向 Vertical     = -90°
+//   左斜上 Diagonal ↖ =  30°
+//   右斜上 Diagonal ↗ = -30°  (the classic diagonal watermark)
+static bool askPdfWatermarkAngle(QWidget *parent, double *angleOut)
+{
+    // Route through the project's runtime translator (TR / I18n) so the
+    // dialog follows the selected UI language like everything else.
+    const QStringList dirs = {
+        TR("Horizontal"),
+        TR("Vertical"),
+        TR("Diagonal up-left"),
+        TR("Diagonal up-right"),
+    };
+    bool ok = false;
+    const QString choice = QInputDialog::getItem(
+        parent, TR("Watermark Direction"),
+        TR("Direction:"), dirs, 3 /*default: up-right*/, false, &ok);
+    if (!ok) return false;
+    const int idx = dirs.indexOf(choice);
+    // Angles are passed to QPainter::rotate in renderWatermarkToImage, which
+    // paints the page bitmap in a TOP-LEFT origin (y grows DOWN). To make the
+    // visual direction match the menu label we use the SAME mapping the image
+    // editor uses (which draws in the same top-left space), so the two engines
+    // are consistent:
+    //   Horizontal      =   0°
+    //   Vertical        =  90°  (reads bottom-to-top)
+    //   Diagonal up-left  (↖) =  45°
+    //   Diagonal up-right (↗) = -45°
+    // The watermark bitmap is pre-flipped vertically in renderWatermarkToImage
+    // to cancel the PDF-content Y-flip, so these angles are now the natural,
+    // image-editor-consistent mapping and the on-page result matches the label
+    // (orientation AND up-right reading) for every direction.
+    switch (idx) {
+    case 0: *angleOut = 0.0;   break;   // Horizontal
+    case 1: *angleOut = 90.0;  break;   // Vertical
+    case 2: *angleOut = 45.0;  break;   // up-left ↖
+    case 3: *angleOut = -45.0; break;   // up-right ↗
+    default: *angleOut = -45.0; break;
+    }
+    return true;
 }
 
 } // namespace
@@ -2596,12 +2668,18 @@ void PdfTab::addTextWatermark()
                                           TR("Watermark text:"), QLineEdit::Normal,
                                           TR("CONFIDENTIAL"), &ok);
     if (!ok || text.isEmpty()) return;
+    double angle = -30.0;
+    if (!askPdfWatermarkAngle(this, &angle)) return;
 
     const int total = m_doc.pageCount();
     for (int i = 0; i < total; ++i) {
         const PdfPageInfo pi = m_doc.pageInfo(i);
+        // Font size left at a page-proportional default inside the renderer
+        // (≈ page width / 16, matching the image editor). The whole page is
+        // tiled with the rotated text, then stamped 1:1 over the page.
         QImage wm = renderWatermarkToImage(text, pi.width, pi.height,
-                                           56, QColor(150, 150, 150), 0.30);
+                                           0.0 /*auto size*/,
+                                           QColor(150, 150, 150), 0.25, angle);
         if (wm.isNull()) continue;
         m_doc.stampQImage(i, wm, 0, 0, pi.width, pi.height, 1.0, 0.0);
     }
@@ -2616,12 +2694,30 @@ void PdfTab::addImageWatermark()
         this, TR("Choose watermark image"), QString(),
         TR("Images (*.png *.jpg *.jpeg *.bmp)"));
     if (f.isEmpty()) return;
+    double angle = 0.0;
+    if (!askPdfWatermarkAngle(this, &angle)) return;
     ensureCoreLoaded();
-    QFile file(f);
-    if (!file.open(QIODevice::ReadOnly)) return;
-    QByteArray data = file.readAll();
-    QByteArray fmt = QFileInfo(f).suffix().toLower().toLatin1();
-    m_doc.addImageWatermark(data, fmt, -1, 0.4, 0.25);
+    QImage wmImg(f);
+    if (wmImg.isNull()) {
+        QFile fd(f);
+        if (fd.open(QIODevice::ReadOnly)) wmImg.loadFromData(fd.readAll());
+    }
+    if (wmImg.isNull()) {
+        QMessageBox::warning(this, TR("Image WM"), TR("Could not load the image."));
+        return;
+    }
+    // Centre the (optionally rotated) image watermark on every page, scaled to
+    // ~40% of the page width — stampQImage rotates around the stamp centre so
+    // the direction option works for images too.
+    const int total = m_doc.pageCount();
+    for (int i = 0; i < total; ++i) {
+        const PdfPageInfo pi = m_doc.pageInfo(i);
+        const double w = pi.width * 0.4;
+        const double h = w * (wmImg.height() / double(qMax(1, wmImg.width())));
+        const double x = (pi.width  - w) / 2.0;
+        const double y = (pi.height - h) / 2.0;
+        m_doc.stampQImage(i, wmImg, x, y, w, h, 0.25, angle);
+    }
     refreshAfterEdit();
     markModified(true);
     emit statusMessage(TR("Image watermark applied to all pages."));
