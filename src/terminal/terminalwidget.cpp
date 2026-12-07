@@ -555,6 +555,8 @@ void TerminalWidget::mouseDoubleClickEvent(QMouseEvent *event)
         m_selecting = false;
         m_selectionScrollTimer->stop();
         selectWordAt(event->position());
+        if (m_hasSelection)
+            copySelection();
         setFocus();
         event->accept();
         return;
