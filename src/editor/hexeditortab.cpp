@@ -8,9 +8,12 @@
 #include <QMouseEvent>
 #include <QFontMetricsF>
 #include <QVBoxLayout>
+#include <QToolBar>
+#include <QAction>
 #include <QLabel>
 #include <QFile>
 #include <QFileInfo>
+#include "core/iconfactory.h"
 
 static QString TRc(const char *s) { return I18n::instance()->tr(QString::fromUtf8(s)); }
 
@@ -243,6 +246,29 @@ HexEditorTab::HexEditorTab(QWidget *parent) : QWidget(parent)
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
+    auto *toolbar = new QToolBar(this);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toolbar->setIconSize(QSize(18, 18));
+    m_openTextAction = toolbar->addAction(
+        IconFactory::makeVectorToolIcon(QStringLiteral("As Text")), TRc("Open as Text"));
+    m_openPictureAction = toolbar->addAction(
+        IconFactory::makeVectorToolIcon(QStringLiteral("As Picture")), TRc("Open as Picture"));
+    m_openTextAction->setEnabled(false);
+    m_openPictureAction->setEnabled(false);
+    connect(m_openTextAction, &QAction::triggered, this, [this]() {
+        if (!m_path.isEmpty()) emit openAsTextRequested(m_path);
+    });
+    connect(m_openPictureAction, &QAction::triggered, this, [this]() {
+        if (!m_path.isEmpty()) emit openAsPictureRequested(m_path);
+    });
+    connect(I18n::instance(), &I18n::languageChanged, this, [this]() {
+        m_openTextAction->setText(TRc("Open as Text"));
+        m_openTextAction->setToolTip(TRc("Open as Text"));
+        m_openPictureAction->setText(TRc("Open as Picture"));
+        m_openPictureAction->setToolTip(TRc("Open as Picture"));
+    });
+    outer->addWidget(toolbar);
+
     m_view = new HexView(this);
     outer->addWidget(m_view, 1);
 
@@ -271,6 +297,8 @@ bool HexEditorTab::loadFile(const QString &path)
     m_view->setData(f.readAll());
     f.close();
     m_path = path;
+    m_openTextAction->setEnabled(true);
+    m_openPictureAction->setEnabled(true);
     m_info->setText(TRc("%1 bytes").arg(m_view->data().size()));
     return true;
 }

@@ -172,7 +172,7 @@ private:
             "txt", "log", "text", "md", "markdown", "rst", "adoc", "asciidoc",
             "csv", "tsv", "tab", "diff", "patch", "po", "pot", "srt", "vtt", "lrc",
             "ini", "cfg", "conf", "config", "properties", "env", "toml", "yaml", "yml",
-            "json", "json5", "jsonc", "xml", "xsd", "xsl", "xslt", "plist", "reg",
+            "json", "json5", "jsonc", "jsonl", "ndjson", "xml", "xsd", "xsl", "xslt", "plist", "reg",
             "editorconfig", "gitignore", "gitattributes", "dockerfile", "makefile", "mk",
             "cmake", "gradle", "pro", "pri", "qrc", "ui", "spec",
             "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "inl", "ipp",

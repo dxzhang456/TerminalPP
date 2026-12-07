@@ -55,11 +55,9 @@ void AnsiParser::clampCursor()
 
 void AnsiParser::feed(const QByteArray &data)
 {
-    // Decode incoming bytes as UTF-8, handling partial sequences.
-    m_utf8Pending.append(data);
-    QStringDecoder dec(QStringConverter::Utf8);
-    QString text = dec.decode(m_utf8Pending);
-    m_utf8Pending.clear();
+    // Keep decoder state across reads so UTF-8 code points split between
+    // serial/SSH packets are not replaced or silently discarded.
+    QString text = m_utf8Decoder.decode(data);
 
     for (int i = 0; i < text.size(); ++i) {
         QChar c = text.at(i);
@@ -261,8 +259,10 @@ void AnsiParser::scrollUp(int n)
         // Push top scrolling-region line into scrollback (if whole screen).
         if (m_scrollTop == 0) {
             m_scrollback.append(m_screen[m_scrollTop]);
-            if (m_scrollback.size() > m_maxScrollback)
-                m_scrollback.remove(0, m_scrollback.size() - m_maxScrollback);
+            // Trim in batches: removing the first row on every scroll copies
+            // thousands of rows repeatedly and can stall high-volume sessions.
+            if (m_scrollback.size() > m_maxScrollback + 128)
+                m_scrollback.remove(0, 128);
         }
         for (int r = m_scrollTop; r < m_scrollBottom; ++r)
             m_screen[r] = m_screen[r + 1];

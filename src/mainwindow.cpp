@@ -251,7 +251,8 @@ void MainWindow::createMenus()
     m_editMenu->addAction(TR("&Undo"), QKeySequence::Undo, this, &MainWindow::undo);
     m_editMenu->addAction(TR("&Redo"), QKeySequence::Redo, this, &MainWindow::redo);
     m_editMenu->addSeparator();
-    m_editMenu->addAction(TR("Cu&t"), QKeySequence::Cut, this, &MainWindow::cut);
+    m_actCut = m_editMenu->addAction(TR("Cu&t"), QKeySequence::Cut,
+                                     this, &MainWindow::cut);
     m_editMenu->addAction(TR("&Copy"), QKeySequence::Copy, this, &MainWindow::copy);
     m_editMenu->addAction(TR("&Paste"), QKeySequence::Paste, this, &MainWindow::paste);
     m_editMenu->addAction(TR("Select &All"), QKeySequence::SelectAll, this, &MainWindow::selectAll);
@@ -260,8 +261,8 @@ void MainWindow::createMenus()
     m_editMenu->addAction(TR("&Replace..."), QKeySequence::Replace, this, &MainWindow::showReplace);
     m_editMenu->addAction(TR("&Go To Line..."), QKeySequence("Ctrl+G"), this, &MainWindow::gotoLine);
     m_editMenu->addSeparator();
-    // Clipboard history picker (Ctrl+Shift+V).
-    m_editMenu->addAction(TR("Clipboard &History"), QKeySequence("Ctrl+Shift+V"),
+    // Clipboard history picker. Ctrl+Shift+V remains terminal paste.
+    m_editMenu->addAction(TR("Clipboard &History"), QKeySequence("Ctrl+Shift+B"),
                           this, &MainWindow::showClipboardHistory);
     {
         // Column (block / rectangular) editing: a non-clickable hint entry so
@@ -346,6 +347,8 @@ void MainWindow::createMenus()
         {"Python",     SyntaxHighlighter::Python},
         {"JavaScript", SyntaxHighlighter::JavaScript},
         {"JSON",       SyntaxHighlighter::Json},
+        {"TOML",       SyntaxHighlighter::Toml},
+        {"YAML",       SyntaxHighlighter::Yaml},
         {"XML",        SyntaxHighlighter::Xml},
         {"HTML",       SyntaxHighlighter::Html},
         {"SQL",        SyntaxHighlighter::Sql},
@@ -623,6 +626,8 @@ EditorTab *MainWindow::addEditorTab()
         updateWindowTitle();
     });
     connect(tab, &EditorTab::cursorInfoChanged, this, &MainWindow::updateStatusBar);
+    connect(tab, &EditorTab::openAsHexRequested, this,
+            [this](const QString &path) { openHexEditor(path); });
 
     // Column (block) edit mode indicator in the status bar.
     connect(tab->editor(), &CodeEditor::columnModeChanged, this,
@@ -888,6 +893,14 @@ void MainWindow::openHexEditorDialog()
 // Open a file in an editable hex-editor tab (view / edit bytes / save).
 void MainWindow::openHexEditor(const QString &path)
 {
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *existing = qobject_cast<HexEditorTab *>(m_tabs->widget(i))) {
+            if (existing->filePath() == path) {
+                m_tabs->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
     auto *tab = new HexEditorTab(this);
     tab->applyTheme(m_themeManager.current());
     if (!tab->loadFile(path)) {
@@ -905,9 +918,41 @@ void MainWindow::openHexEditor(const QString &path)
             m_tabs->setTabText(i, mod ? t + " *" : t);
         }
     });
+    connect(tab, &HexEditorTab::openAsTextRequested, this,
+            [this](const QString &p) { openTextEditor(p); });
+    connect(tab, &HexEditorTab::openAsPictureRequested, this,
+            [this](const QString &p) { openImageEditor(p); });
     int idx = m_tabs->addTab(tab, TR("Hex: %1").arg(QFileInfo(path).fileName()));
     m_tabs->setTabToolTip(idx, path);
     m_tabs->setCurrentIndex(idx);
+}
+
+void MainWindow::openTextEditor(const QString &path)
+{
+    if (path.isEmpty()) return;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *existing = qobject_cast<EditorTab *>(m_tabs->widget(i))) {
+            if (existing->filePath() == path) {
+                m_tabs->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
+    EditorTab *tab = addEditorTab();
+    if (!tab->loadFile(path)) {
+        QMessageBox::warning(this, TR("Open"), TR("Cannot open file:\n%1").arg(path));
+        const int index = m_tabs->indexOf(tab);
+        if (index >= 0) m_tabs->removeTab(index);
+        tab->deleteLater();
+        return;
+    }
+    tab->applyTheme(m_themeManager.current());
+    const int index = m_tabs->indexOf(tab);
+    m_tabs->setTabText(index, tab->fileName());
+    m_tabs->setTabToolTip(index, path);
+    addRecentFile(path);
+    updateWindowTitle();
+    updateStatusBar();
 }
 
 void MainWindow::openImageEditorDialog()
@@ -996,6 +1041,14 @@ void MainWindow::openPdf(const QString &path)
 // Oversized images auto-fit to the viewport on open.
 void MainWindow::openImageEditor(const QString &path)
 {
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *existing = qobject_cast<ImageEditorTab *>(m_tabs->widget(i))) {
+            if (existing->filePath() == path) {
+                m_tabs->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
     auto *tab = new ImageEditorTab(this);
     tab->applyTheme(m_themeManager.current());
     if (!tab->loadFile(path)) {
@@ -1013,6 +1066,8 @@ void MainWindow::openImageEditor(const QString &path)
             m_tabs->setTabText(i, mod ? t + " *" : t);
         }
     });
+    connect(tab, &ImageEditorTab::openAsHexRequested, this,
+            [this](const QString &p) { openHexEditor(p); });
     int idx = m_tabs->addTab(tab, TR("Image: %1").arg(QFileInfo(path).fileName()));
     m_tabs->setTabToolTip(idx, path);
     m_tabs->setCurrentIndex(idx);
@@ -1500,16 +1555,13 @@ void MainWindow::redo()
 void MainWindow::cut()
 {
     if (EditorTab *t = currentEditorTab()) { t->editor()->cut(); return; }
-    // A terminal has no "cut"; copying the selection is the sane equivalent.
-    if (TerminalWidget *term = terminalOf(m_tabs->currentWidget()))
-        term->copySelectionToClipboard();
 }
 
 void MainWindow::copy()
 {
     if (EditorTab *t = currentEditorTab()) { t->editor()->copy(); return; }
     if (TerminalWidget *term = terminalOf(m_tabs->currentWidget())) {
-        term->copySelectionToClipboard();
+        term->copySelectionOrInterrupt();
         return;
     }
     // A PDF tab copies its selected (real) text.
@@ -2528,6 +2580,7 @@ void MainWindow::retranslateUi()
     m_cloudMenu = nullptr;
     m_uiLangMenu = m_helpMenu = nullptr;
     m_actAutoSave = nullptr;
+    m_actCut = nullptr;
 
     createMenus();
 
@@ -2539,6 +2592,7 @@ void MainWindow::retranslateUi()
     }
 
     updateStatusBar();
+    onCurrentTabChanged(m_tabs->currentIndex());
 }
 
 // ------------------------------------------------------------------
@@ -2700,7 +2754,7 @@ bool MainWindow::configureShareFolder()
 void MainWindow::about()
 {
     const QString body =
-        "<h3>Terminal++ 2.0</h3>"
+        "<h3>Terminal++ 2.1</h3>"
         "<p>" + TR("Editor, hex, image, PDF, SSH and serial terminal, file "
                    "compare and cloud drives in one tabbed window.") + "</p>"
         "<p>" + TR("Qt 6 / MinGW. 9 UI languages.") + "</p>";
@@ -2819,6 +2873,9 @@ void MainWindow::onCurrentTabChanged(int)
 
     // Give keyboard focus to terminal tabs so typing works immediately.
     QWidget *w = m_tabs->currentWidget();
+    if (m_actCut)
+        m_actCut->setEnabled(!qobject_cast<SshTab *>(w) &&
+                             !qobject_cast<SerialTab *>(w));
     if (SshTab *s = qobject_cast<SshTab *>(w))
         s->terminal()->setFocus();
     else if (SerialTab *s = qobject_cast<SerialTab *>(w))

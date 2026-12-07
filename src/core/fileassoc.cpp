@@ -16,7 +16,8 @@ QStringList FileAssociations::textExtensions()
 {
     return {
         "txt","text","md","markdown","log","csv","tsv","ini","cfg","conf",
-        "config","properties","env","yaml","yml","toml","json","xml","rst",
+        "config","properties","env","yaml","yml","toml","json","json5","jsonc",
+        "jsonl","ndjson","xml","xsd","xsl","xslt","plist","editorconfig","rst",
         "nfo","srt","vtt","diff","patch"
     };
 }

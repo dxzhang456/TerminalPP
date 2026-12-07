@@ -27,6 +27,8 @@ namespace IconFactory {
 // If `name` is unknown an empty QIcon is returned (the button then falls back
 // to showing its text label).
 QIcon makeToolIcon(const QString &name, const QColor &fg = QColor(60, 60, 60));
+// Paint these open-mode icons from vector geometry at the requested size.
+QIcon makeVectorToolIcon(const QString &name, const QColor &fg = QColor(60, 60, 60));
 
 } // namespace IconFactory
 

@@ -631,6 +631,17 @@ ImageEditorTab::ImageEditorTab(QWidget *parent) : QWidget(parent)
     auto *saveAct = addIconAction("Save", &ImageEditorTab::save);
     saveAct->setShortcut(QKeySequence::Save);
     saveAct->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_openHexAction = tb->addAction(
+        IconFactory::makeVectorToolIcon(QStringLiteral("As Hex")), TRi("Open as Hex"));
+    m_openHexAction->setToolTip(TRi("Open as Hex"));
+    m_openHexAction->setEnabled(false);
+    connect(m_openHexAction, &QAction::triggered, this, [this]() {
+        if (!m_filePath.isEmpty()) emit openAsHexRequested(m_filePath);
+    });
+    connect(I18n::instance(), &I18n::languageChanged, this, [this]() {
+        m_openHexAction->setText(TRi("Open as Hex"));
+        m_openHexAction->setToolTip(TRi("Open as Hex"));
+    });
     tb->addSeparator();
     addIconAction("Undo", &ImageEditorTab::undo);
     addIconAction("Redo", &ImageEditorTab::redo);
@@ -696,6 +707,7 @@ bool ImageEditorTab::loadFile(const QString &path)
     // Work in ARGB32 so transparency / all tools behave uniformly.
     img = img.convertToFormat(QImage::Format_ARGB32);
     m_filePath = path;
+    m_openHexAction->setEnabled(true);
     m_modified = false;
     m_undo.clear();
     m_redo.clear();

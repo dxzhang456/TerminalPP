@@ -24,7 +24,9 @@ public:
         Html,
         Sql,
         Shell,
-        Ini
+        Ini,
+        Toml,
+        Yaml
     };
 
     explicit SyntaxHighlighter(QTextDocument *parent = nullptr);

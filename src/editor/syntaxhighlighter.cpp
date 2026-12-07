@@ -45,7 +45,8 @@ SyntaxHighlighter::Language SyntaxHighlighter::languageForExtension(const QStrin
         return Python;
     if (s == "js" || s == "ts" || s == "jsx" || s == "mjs")
         return JavaScript;
-    if (s == "json")
+    if (s == "json" || s == "json5" || s == "jsonc" ||
+        s == "jsonl" || s == "ndjson")
         return Json;
     if (s == "xml" || s == "xsl" || s == "xsd" || s == "svg")
         return Xml;
@@ -55,7 +56,12 @@ SyntaxHighlighter::Language SyntaxHighlighter::languageForExtension(const QStrin
         return Sql;
     if (s == "sh" || s == "bash")
         return Shell;
-    if (s == "ini" || s == "cfg" || s == "conf")
+    if (s == "toml")
+        return Toml;
+    if (s == "yaml" || s == "yml")
+        return Yaml;
+    if (s == "ini" || s == "cfg" || s == "conf" || s == "properties" ||
+        s == "env" || s == "editorconfig")
         return Ini;
     return PlainText;
 }
@@ -74,6 +80,8 @@ QString SyntaxHighlighter::languageName(Language lang)
     case Sql:        return "SQL";
     case Shell:      return "Shell";
     case Ini:        return "INI";
+    case Toml:       return "TOML";
+    case Yaml:       return "YAML";
     default:         return "Plain Text";
     }
 }
@@ -328,6 +336,74 @@ void SyntaxHighlighter::rebuildRules()
         {
             Rule r;
             r.pattern = QRegularExpression(QStringLiteral("[;#][^\n]*"));
+            r.format = commentFmt;
+            m_rules.append(r);
+        }
+        break;
+    }
+    case Toml: {
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("^\\s*\\[[^\\]]+\\]"));
+            r.format = keywordFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("^[ \\t]*[A-Za-z0-9_\\-]+[ \\t]*(?==)"));
+            r.format = typeFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("\\b(true|false)\\b"),
+                                           QRegularExpression::CaseInsensitiveOption);
+            r.format = keywordFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("\"([^\"\\\\]|\\\\.)*\"|'[^']*'"));
+            r.format = stringFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("#[^\\n]*"));
+            r.format = commentFmt;
+            m_rules.append(r);
+        }
+        break;
+    }
+    case Yaml: {
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("^[ \\t]*([A-Za-z0-9_.\\-]+|\"[^\"]+\"|'[^']+')[ \\t]*(?=:)"));
+            r.format = typeFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("(^|[ \\[{,])(&[A-Za-z0-9_\\-]+|\\*[A-Za-z0-9_\\-]+|![A-Za-z0-9_:/!\\-]+)"));
+            r.format = keywordFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("\\b(true|false|null|yes|no|on|off)\\b"),
+                                           QRegularExpression::CaseInsensitiveOption);
+            r.format = keywordFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("\"([^\"\\\\]|\\\\.)*\"|'[^']*'"));
+            r.format = stringFmt;
+            m_rules.append(r);
+        }
+        {
+            Rule r;
+            r.pattern = QRegularExpression(QStringLiteral("#[^\\n]*"));
             r.format = commentFmt;
             m_rules.append(r);
         }

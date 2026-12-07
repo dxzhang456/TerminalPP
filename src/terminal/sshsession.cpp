@@ -26,6 +26,10 @@
 #endif
 
 #include <cstring>
+#include <algorithm>
+#ifndef _WIN32
+#  include <sys/time.h>
+#endif
 
 // ====================================================================
 //  SshSession (GUI-thread facade)
@@ -47,8 +51,12 @@ bool SshSession::isRunning() const
 
 void SshSession::start()
 {
-    if (m_running.load())
-        return;
+    if (m_thread) {
+        if (m_thread->isRunning()) return;
+        m_thread->wait();
+        m_thread = nullptr;
+        m_worker = nullptr;
+    }
 
     m_thread = new QThread();
     m_worker = new SshWorker(m_config, m_rows, m_cols);
@@ -85,11 +93,17 @@ void SshSession::start()
 
 void SshSession::stop()
 {
+    QThread *thread = m_thread;
     if (m_worker)
         m_worker->requestStop();
-    if (m_thread) {
-        m_thread->quit();
-        m_thread->wait(3000);
+    if (thread) {
+        thread->quit();
+        // Do not let the session facade or its worker pointers outlive a
+        // still-running thread; the previous timed wait allowed a close/reopen
+        // race that could dereference a destroyed worker.
+        thread->wait();
+        m_worker = nullptr;
+        m_thread = nullptr;
     }
     m_running.store(false);
 }
@@ -166,6 +180,20 @@ static sock_t makeConnection(const QString &host, int port, QString &err)
         err = "socket() failed";
         return INVALID_SOCKET;
     }
+
+    // Bound blocking connect/authentication and channel operations so closing
+    // a stalled session cannot leave its worker parked forever.
+#ifdef _WIN32
+    const DWORD timeoutMs = 10000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char *>(&timeoutMs), sizeof(timeoutMs));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO,
+               reinterpret_cast<const char *>(&timeoutMs), sizeof(timeoutMs));
+#else
+    const timeval timeout {10, 0};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+#endif
 
     struct sockaddr_in sin;
     std::memset(&sin, 0, sizeof(sin));
@@ -249,7 +277,7 @@ bool SshWorker::connectAndAuth()
 
     libssh2_channel_request_pty_ex(channel, "xterm-256color", 14,
                                    nullptr, 0,
-                                   m_cols, m_rows, 0, 0);
+                                   m_cols.load(), m_rows.load(), 0, 0);
 
     if (m_config.useTmux) {
         QString tmuxName = m_config.tmuxName.isEmpty()
@@ -265,6 +293,24 @@ bool SshWorker::connectAndAuth()
             return false;
         }
     }
+
+    // libssh2's EAGAIN-driven loop requires the underlying socket itself to
+    // be non-blocking too; changing only the libssh2 session flag can leave a
+    // read parked in the OS and make the terminal appear frozen.
+#ifdef _WIN32
+    u_long nonBlocking = 1;
+    if (ioctlsocket(static_cast<SOCKET>(m_socket), FIONBIO, &nonBlocking) != 0) {
+        emit status("\r\n[Failed to configure non-blocking SSH socket]\r\n");
+        return false;
+    }
+#else
+    const int socketFlags = fcntl(static_cast<int>(m_socket), F_GETFL, 0);
+    if (socketFlags < 0 || fcntl(static_cast<int>(m_socket), F_SETFL,
+                                 socketFlags | O_NONBLOCK) < 0) {
+        emit status("\r\n[Failed to configure non-blocking SSH socket]\r\n");
+        return false;
+    }
+#endif
 
     // Non-blocking for the IO loop.
     libssh2_session_set_blocking(session, 0);
@@ -286,10 +332,12 @@ void SshWorker::run()
     LIBSSH2_CHANNEL *channel = static_cast<LIBSSH2_CHANNEL *>(m_channel);
 
     char buf[32768];
+    QByteArray pendingOutput;
+    pendingOutput.reserve(65536);
     while (!m_stop.load()) {
         // Apply pending resize.
         if (m_resizePending.exchange(false)) {
-            libssh2_channel_request_pty_size(channel, m_cols, m_rows);
+            libssh2_channel_request_pty_size(channel, m_cols.load(), m_rows.load());
         }
 
         // Write pending user input.
@@ -312,7 +360,11 @@ void SshWorker::run()
         // Read stdout.
         ssize_t rc = libssh2_channel_read(channel, buf, sizeof(buf));
         if (rc > 0) {
-            emit output(QByteArray(buf, static_cast<int>(rc)));
+            pendingOutput.append(buf, static_cast<int>(rc));
+            if (pendingOutput.size() >= 131072) {
+                emit output(pendingOutput);
+                pendingOutput.clear();
+            }
             continue; // drain fast
         } else if (rc == LIBSSH2_ERROR_EAGAIN) {
             // nothing now
@@ -323,8 +375,13 @@ void SshWorker::run()
         // Read stderr.
         ssize_t re = libssh2_channel_read_stderr(channel, buf, sizeof(buf));
         if (re > 0) {
-            emit output(QByteArray(buf, static_cast<int>(re)));
+            pendingOutput.append(buf, static_cast<int>(re));
             continue;
+        }
+
+        if (!pendingOutput.isEmpty()) {
+            emit output(pendingOutput);
+            pendingOutput.clear();
         }
 
         if (libssh2_channel_eof(channel))
@@ -334,6 +391,8 @@ void SshWorker::run()
     }
 
     int exitCode = 0;
+    if (!pendingOutput.isEmpty())
+        emit output(pendingOutput);
     if (channel) {
         libssh2_channel_close(channel);
         exitCode = libssh2_channel_get_exit_status(channel);

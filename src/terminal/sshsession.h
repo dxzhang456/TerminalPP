@@ -78,8 +78,8 @@ private:
     void closeAll();
 
     SshSessionConfig m_config;
-    int m_rows;
-    int m_cols;
+    std::atomic<int> m_rows;
+    std::atomic<int> m_cols;
 
     // libssh2 handles (void* to avoid leaking the header here).
     void *m_session = nullptr;   // LIBSSH2_SESSION*

@@ -186,6 +186,7 @@ private:
     void closeTabsToLeft(int index);
     // Open any file in an editable hex-editor tab (view + edit + save).
     void openHexEditor(const QString &path);
+    void openTextEditor(const QString &path);
     // Open any image in the full image-editor tab (edit + filters + export).
     void openImageEditor(const QString &path);
     // Open a PDF in the full PDF viewer/editor tab (annotate / pages / sign /
@@ -316,6 +317,7 @@ private:
     QLabel *m_colLabel = nullptr;   // column (block) edit mode indicator
 
     // Actions kept for enable/disable toggling.
+    QAction *m_actCut = nullptr;
     QAction *m_actLineNumbers = nullptr;
     QAction *m_actWordWrap = nullptr;
     QAction *m_actAutoSave = nullptr;

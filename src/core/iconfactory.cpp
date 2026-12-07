@@ -2,6 +2,7 @@
 
 #include <QImage>
 #include <QPainter>
+#include <QIconEngine>
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
@@ -10,6 +11,81 @@
 #include <QRectF>
 
 namespace IconFactory {
+
+namespace {
+class CrossFormatIconEngine final : public QIconEngine
+{
+public:
+    CrossFormatIconEngine(QString name, QColor color)
+        : m_name(std::move(name)), m_color(std::move(color)) {}
+
+    QIconEngine *clone() const override
+    { return new CrossFormatIconEngine(m_name, m_color); }
+
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode,
+               QIcon::State) override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->translate(rect.topLeft());
+        painter->scale(rect.width() / 24.0, rect.height() / 24.0);
+        QColor color = m_color;
+        if (mode == QIcon::Disabled) color.setAlpha(100);
+        painter->setPen(QPen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+
+        if (m_name == QLatin1String("As Hex")) {
+            QPainterPath page;
+            page.moveTo(6, 2.8); page.lineTo(15, 2.8); page.lineTo(19, 6.8);
+            page.lineTo(19, 21.2); page.lineTo(6, 21.2); page.closeSubpath();
+            painter->drawPath(page);
+            painter->drawLine(15, 3, 15, 7); painter->drawLine(15, 7, 19, 7);
+            painter->drawLine(8.2, 10, 16.8, 10);
+            painter->drawLine(8.2, 13, 16.8, 13);
+            painter->drawLine(8.2, 16, 16.8, 16);
+            painter->drawLine(8.2, 19, 12.8, 19);
+        } else if (m_name == QLatin1String("As Text")) {
+            QPainterPath page;
+            page.moveTo(5, 2.8); page.lineTo(15, 2.8); page.lineTo(19, 6.8);
+            page.lineTo(19, 21.2); page.lineTo(5, 21.2); page.closeSubpath();
+            painter->drawPath(page);
+            painter->drawLine(15, 3, 15, 7); painter->drawLine(15, 7, 19, 7);
+            painter->drawLine(8, 11, 16, 11);
+            painter->drawLine(8, 14, 16, 14);
+            painter->drawLine(8, 17, 16, 17);
+        } else if (m_name == QLatin1String("As Picture")) {
+            painter->drawRoundedRect(QRectF(3, 4, 18, 16), 1.2, 1.2);
+            painter->drawEllipse(QPointF(16.2, 8.3), 1.5, 1.5);
+            painter->drawLine(4.5, 17.8, 9.5, 12.2);
+            painter->drawLine(9.5, 12.2, 13.1, 15.5);
+            painter->drawLine(13.1, 15.5, 15, 13.8);
+            painter->drawLine(15, 13.8, 19.5, 18);
+        }
+        painter->restore();
+    }
+
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        QPixmap result(size);
+        result.fill(Qt::transparent);
+        QPainter painter(&result);
+        paint(&painter, QRect(QPoint(0, 0), size), mode, state);
+        return result;
+    }
+
+private:
+    QString m_name;
+    QColor m_color;
+};
+} // namespace
+
+QIcon makeVectorToolIcon(const QString &name, const QColor &fg)
+{
+    if (name != QLatin1String("As Hex") && name != QLatin1String("As Text") &&
+        name != QLatin1String("As Picture"))
+        return {};
+    return QIcon(new CrossFormatIconEngine(name, fg));
+}
 
 // Keyed by the English source string used in each toolbar; aliases for common
 // variants (e.g. "Copy → " vs "Copy →") are handled by trimming.

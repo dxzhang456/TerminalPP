@@ -11,6 +11,7 @@
 class QScrollArea;
 class QLabel;
 class QComboBox;
+class QAction;
 class QSpinBox;
 class QSlider;
 class QLineEdit;
@@ -67,6 +68,7 @@ protected:
 signals:
     void statusMessage(const QString &msg);
     void modificationChanged(bool modified);
+    void openAsHexRequested(const QString &path);
 
 public slots:
     void undo();
@@ -159,6 +161,7 @@ private:
     int      m_textSize = 32;
 
     QLabel  *m_info = nullptr;       // shows size / dpi
+    QAction *m_openHexAction = nullptr;
     int      m_dpi = 96;
 
     QComboBox *m_filterCombo = nullptr;   // preset-filter chooser

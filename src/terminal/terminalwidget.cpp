@@ -9,6 +9,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFontMetricsF>
+#include <QTimer>
+#include <algorithm>
 
 TerminalWidget::TerminalWidget(QWidget *parent)
     : QAbstractScrollArea(parent)
@@ -16,6 +18,15 @@ TerminalWidget::TerminalWidget(QWidget *parent)
     m_parser = new AnsiParser(this);
     connect(m_parser, &AnsiParser::screenUpdated,
             this, &TerminalWidget::onScreenUpdated);
+    m_redrawTimer = new QTimer(this);
+    m_redrawTimer->setSingleShot(true);
+    m_redrawTimer->setInterval(16);
+    connect(m_redrawTimer, &QTimer::timeout, viewport(),
+            qOverload<>(&QWidget::update));
+    m_selectionScrollTimer = new QTimer(this);
+    m_selectionScrollTimer->setInterval(30);
+    connect(m_selectionScrollTimer, &QTimer::timeout,
+            this, &TerminalWidget::autoScrollSelection);
 
     m_font = QFont("Consolas", 11);
     m_font.setStyleHint(QFont::Monospace);
@@ -23,6 +34,7 @@ TerminalWidget::TerminalWidget(QWidget *parent)
 
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->setContextMenuPolicy(Qt::PreventContextMenu);
     setAttribute(Qt::WA_InputMethodEnabled, true);
     // Keep keyboard focus on the scroll area itself (not the viewport) so our
     // keyPressEvent/inputMethodEvent overrides receive all input.
@@ -92,7 +104,8 @@ void TerminalWidget::updateScrollBar()
 void TerminalWidget::onScreenUpdated()
 {
     updateScrollBar();
-    viewport()->update();
+    if (!m_redrawTimer->isActive())
+        m_redrawTimer->start();
 }
 
 void TerminalWidget::resizeEvent(QResizeEvent *event)
@@ -143,6 +156,13 @@ void TerminalWidget::paintEvent(QPaintEvent *)
             QColor bg = cell.hasBg ? cell.bg : m_defaultBg;
             if (cell.reverse)
                 std::swap(fg, bg);
+
+            const int docRow = sbValue + viewRow;
+            const bool selected = positionIsSelected(QPoint(col, docRow));
+            if (selected) {
+                bg = palette().color(QPalette::Highlight);
+                fg = palette().color(QPalette::HighlightedText);
+            }
 
             // A double-width glyph (CJK / fullwidth / emoji) owns TWO cells,
             // and the cell after it is only a placeholder. Painting both of
@@ -275,6 +295,13 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event)
         pasteClipboard();
         return;
     }
+    // With an active selection Ctrl+C copies it. Otherwise preserve the
+    // conventional terminal Ctrl+C interrupt and send ETX to the session.
+    if (event->modifiers() == Qt::ControlModifier && event->key() == Qt::Key_C &&
+        m_hasSelection) {
+        copySelection();
+        return;
+    }
     // Shift+Insert: the other universal paste gesture.
     if (event->modifiers().testFlag(Qt::ShiftModifier)
         && event->key() == Qt::Key_Insert) {
@@ -285,6 +312,7 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event)
     QByteArray bytes = keyToBytes(event);
     if (!bytes.isEmpty()) {
         // Scroll to bottom on input.
+        clearSelection();
         verticalScrollBar()->setValue(verticalScrollBar()->maximum());
         emit dataEntered(bytes);
         event->accept();
@@ -297,6 +325,7 @@ void TerminalWidget::inputMethodEvent(QInputMethodEvent *event)
 {
     const QString commit = event->commitString();
     if (!commit.isEmpty()) {
+        clearSelection();
         verticalScrollBar()->setValue(verticalScrollBar()->maximum());
         emit dataEntered(commit.toUtf8());
     }
@@ -317,24 +346,124 @@ QVariant TerminalWidget::inputMethodQuery(Qt::InputMethodQuery query) const
     return QAbstractScrollArea::inputMethodQuery(query);
 }
 
+const QVector<TermCell> *TerminalWidget::documentRow(int docRow) const
+{
+    const auto &scrollback = m_parser->scrollback();
+    if (docRow >= 0 && docRow < scrollback.size())
+        return &scrollback[docRow];
+
+    const int screenRow = docRow - scrollback.size();
+    const auto &screen = m_parser->screen();
+    if (screenRow >= 0 && screenRow < screen.size())
+        return &screen[screenRow];
+    return nullptr;
+}
+
+QPoint TerminalWidget::textPositionAt(const QPointF &viewportPos) const
+{
+    const int viewRow = qBound(0, int(viewportPos.y()) / qMax(1, m_charHeight),
+                               qMax(0, m_rows - 1));
+    const int docRow = verticalScrollBar()->value() + viewRow;
+    const QVector<TermCell> *row = documentRow(docRow);
+    if (!row || row->isEmpty())
+        return QPoint(0, docRow);
+
+    if (viewportPos.x() <= 0)
+        return QPoint(0, docRow);
+    if (viewportPos.x() >= viewport()->width())
+        return QPoint(row->size(), docRow);
+
+    const int cell = qBound(0, int(viewportPos.x()) / qMax(1, m_charWidth),
+                            row->size() - 1);
+    int column = cell;
+    if ((*row)[cell].continuation) {
+        column = cell + 1;
+    } else if (!(*row)[cell].wide) {
+        const int withinCell = int(viewportPos.x()) - cell * m_charWidth;
+        if (withinCell >= m_charWidth / 2)
+            ++column;
+    }
+    return QPoint(qBound(0, column, row->size()), docRow);
+}
+
+bool TerminalWidget::positionIsSelected(const QPoint &position) const
+{
+    if (!m_hasSelection)
+        return false;
+
+    QPoint start = m_selStart;
+    QPoint end = m_selEnd;
+    if (start.y() > end.y() || (start.y() == end.y() && start.x() > end.x()))
+        std::swap(start, end);
+
+    if (position.y() < start.y() || position.y() > end.y())
+        return false;
+    if (start.y() == end.y())
+        return position.x() >= start.x() && position.x() < end.x();
+    if (position.y() == start.y())
+        return position.x() >= start.x();
+    if (position.y() == end.y())
+        return position.x() < end.x();
+    return true;
+}
+
+void TerminalWidget::clearSelection()
+{
+    m_selecting = false;
+    m_hasSelection = false;
+    m_selectionScrollTimer->stop();
+    viewport()->update();
+}
+
+void TerminalWidget::updateDragSelection(const QPoint &viewportPos)
+{
+    m_lastDragPos = viewportPos;
+    m_selEnd = textPositionAt(viewportPos);
+    m_hasSelection = (m_selStart != m_selEnd);
+
+    const bool outsideVertically = viewportPos.y() < 0 ||
+                                   viewportPos.y() >= viewport()->height();
+    if (outsideVertically && !m_selectionScrollTimer->isActive())
+        m_selectionScrollTimer->start();
+    else if (!outsideVertically)
+        m_selectionScrollTimer->stop();
+    viewport()->update();
+}
+
+void TerminalWidget::autoScrollSelection()
+{
+    if (!m_selecting) {
+        m_selectionScrollTimer->stop();
+        return;
+    }
+
+    QScrollBar *bar = verticalScrollBar();
+    if (m_lastDragPos.y() < 0)
+        bar->setValue(bar->value() - 1);
+    else if (m_lastDragPos.y() >= viewport()->height())
+        bar->setValue(bar->value() + 1);
+    m_selEnd = textPositionAt(m_lastDragPos);
+    m_hasSelection = (m_selStart != m_selEnd);
+    viewport()->update();
+}
+
 void TerminalWidget::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton) {
+        clearSelection();
         m_selecting = true;
-        int col = event->position().x() / m_charWidth;
-        int row = event->position().y() / m_charHeight;
-        int sbValue = verticalScrollBar()->value();
-        m_selStart = QPoint(col, sbValue + row);
+        m_lastDragPos = event->position().toPoint();
+        m_selStart = textPositionAt(event->position());
         m_selEnd = m_selStart;
+        event->accept();
     } else if (event->button() == Qt::MiddleButton) {
-        pasteClipboard();       // middle-click paste (X11 style)
+        pasteClipboard();
+        event->accept();
     } else if (event->button() == Qt::RightButton) {
-        // Right-click: copy the selection if there is one, otherwise paste —
-        // the PuTTY convention.
-        if (m_selStart != m_selEnd)
-            copySelection();
-        else
-            pasteClipboard();
+        pasteClipboard();
+        event->accept();
+    } else {
+        QAbstractScrollArea::mousePressEvent(event);
     }
     setFocus();
 }
@@ -342,20 +471,95 @@ void TerminalWidget::mousePressEvent(QMouseEvent *event)
 void TerminalWidget::mouseMoveEvent(QMouseEvent *event)
 {
     if (m_selecting) {
-        int col = event->position().x() / m_charWidth;
-        int row = event->position().y() / m_charHeight;
-        int sbValue = verticalScrollBar()->value();
-        m_selEnd = QPoint(col, sbValue + row);
-        viewport()->update();
+        updateDragSelection(event->position().toPoint());
+        event->accept();
+        return;
     }
+    QAbstractScrollArea::mouseMoveEvent(event);
 }
 
 void TerminalWidget::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::LeftButton && m_selecting) {
+        updateDragSelection(event->position().toPoint());
+        m_selecting = false;
+        m_selectionScrollTimer->stop();
+        if (m_hasSelection)
+            copySelection();
+        event->accept();
+        return;
+    }
+    QAbstractScrollArea::mouseReleaseEvent(event);
+}
+
+void TerminalWidget::selectWordAt(const QPointF &viewportPos)
+{
+    const QPoint position = textPositionAt(viewportPos);
+    const QVector<TermCell> *row = documentRow(position.y());
+    if (!row || row->isEmpty()) {
+        clearSelection();
+        return;
+    }
+
+    int column = qBound(0, int(viewportPos.x()) / qMax(1, m_charWidth),
+                        row->size() - 1);
+    if ((*row)[column].continuation && column > 0)
+        --column;
+    const QChar selectedChar = (*row)[column].ch;
+    if (selectedChar.isSpace()) {
+        clearSelection();
+        return;
+    }
+
+    auto wordClass = [](QChar ch) {
+        if (ch.isLetterOrNumber() || ch == QLatin1Char('_')) return 1;
+        if (termCharIsWide(ch.unicode())) return 2;
+        return 3;
+    };
+    const int selectedClass = wordClass(selectedChar);
+    auto matches = [&](int cell) {
+        if (cell < 0 || cell >= row->size() || (*row)[cell].continuation)
+            return false;
+        const QChar ch = (*row)[cell].ch;
+        return wordClass(ch) == selectedClass &&
+               (selectedClass != 3 || ch == selectedChar);
+    };
+    auto previousCell = [&](int cell) {
+        int previous = cell - 1;
+        if (previous >= 0 && (*row)[previous].continuation)
+            --previous;
+        return previous;
+    };
+    auto nextCell = [&](int cell) {
+        return cell + ((*row)[cell].wide ? 2 : 1);
+    };
+
+    int start = column;
+    for (int previous = previousCell(start); matches(previous);
+         previous = previousCell(start))
+        start = previous;
+
+    int last = column;
+    for (int next = nextCell(last); matches(next); next = nextCell(last))
+        last = next;
+
+    m_selStart = QPoint(start, position.y());
+    m_selEnd = QPoint(qMin(row->size(), nextCell(last)), position.y());
+    m_hasSelection = true;
+    viewport()->update();
+}
+
+void TerminalWidget::mouseDoubleClickEvent(QMouseEvent *event)
+{
     if (event->button() == Qt::LeftButton) {
         m_selecting = false;
-        copySelection();
+        m_selectionScrollTimer->stop();
+        selectWordAt(event->position());
+        setFocus();
+        event->accept();
+        return;
     }
+    QAbstractScrollArea::mouseDoubleClickEvent(event);
 }
 
 // --- Clipboard entry points used by the Edit menu --------------------------
@@ -369,6 +573,9 @@ void TerminalWidget::pasteClipboard()
     // command.
     clip.replace(QStringLiteral("\r\n"), QStringLiteral("\r"));
     clip.replace(QLatin1Char('\n'), QLatin1Char('\r'));
+    // The click location only opens the menu. Terminal input is always sent
+    // to the active remote cursor, so pasted text follows the current prompt.
+    clearSelection();
     verticalScrollBar()->setValue(verticalScrollBar()->maximum());
     emit dataEntered(clip.toUtf8());
 }
@@ -378,25 +585,27 @@ void TerminalWidget::copySelectionToClipboard()
     copySelection();
 }
 
+void TerminalWidget::copySelectionOrInterrupt()
+{
+    if (m_hasSelection)
+        copySelection();
+    else
+        emit dataEntered(QByteArray(1, '\x03'));
+}
+
 void TerminalWidget::selectAllVisible()
 {
     const int sbSize = m_parser->scrollbackSize();
     m_selStart = QPoint(0, 0);
     m_selEnd = QPoint(m_cols, sbSize + qMax(0, m_parser->rows() - 1));
-    copySelection();    // selecting everything immediately yields its text
+    m_hasSelection = true;
     viewport()->update();
 }
 
 void TerminalWidget::copySelection()
 {
-    // Minimal selection copy: copy the visible screen cell text between points.
-    // (Selection rendering is simplified; copies by row range.)
-    if (m_selStart == m_selEnd)
+    if (!m_hasSelection)
         return;
-
-    const QVector<QVector<TermCell>> &screen = m_parser->screen();
-    const QVector<QVector<TermCell>> &sb = m_parser->scrollback();
-    int sbSize = sb.size();
 
     QPoint a = m_selStart;
     QPoint b = m_selEnd;
@@ -404,24 +613,27 @@ void TerminalWidget::copySelection()
         std::swap(a, b);
 
     QString out;
-    for (int docRow = a.y(); docRow <= b.y(); ++docRow) {
-        const QVector<TermCell> *rowPtr = nullptr;
-        if (docRow < sbSize)
-            rowPtr = &sb[docRow];
-        else {
-            int sRow = docRow - sbSize;
-            if (sRow >= 0 && sRow < screen.size())
-                rowPtr = &screen[sRow];
-        }
-        if (!rowPtr) continue;
+    int lastRow = b.y();
+    if (b.x() == 0 && lastRow > a.y())
+        --lastRow;
+    for (int docRow = a.y(); docRow <= lastRow; ++docRow) {
+        const QVector<TermCell> *rowPtr = documentRow(docRow);
+        if (!rowPtr)
+            continue;
 
-        int startCol = (docRow == a.y()) ? a.x() : 0;
-        int endCol = (docRow == b.y()) ? b.x() : rowPtr->size();
+        const int startCol = qBound(0, docRow == a.y() ? a.x() : 0,
+                                    rowPtr->size());
+        const int endCol = qBound(0, docRow == b.y() ? b.x() : rowPtr->size(),
+                                  rowPtr->size());
         QString line;
-        for (int c = startCol; c < endCol && c < rowPtr->size(); ++c)
-            line.append((*rowPtr)[c].ch);
-        out += line.trimmed();
-        if (docRow != b.y())
+        for (int c = startCol; c < endCol; ++c) {
+            if (!(*rowPtr)[c].continuation)
+                line.append((*rowPtr)[c].ch);
+        }
+        if (endCol == rowPtr->size())
+            while (line.endsWith(QLatin1Char(' '))) line.chop(1);
+        out += line;
+        if (docRow != lastRow)
             out += "\n";
     }
 

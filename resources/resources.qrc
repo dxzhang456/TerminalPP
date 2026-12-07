@@ -2,6 +2,6 @@
 <RCC version="1.0">
     <qresource prefix="/">
         <file>app.txt</file>
-        <file>icon.png</file>
+        <file>icon.ico</file>
     </qresource>
 </RCC>

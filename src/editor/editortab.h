@@ -7,6 +7,7 @@
 #include "thememanager.h"
 
 class CodeEditor;
+class QAction;
 class CloudProvider;   // forward decl: cloud/ftp/sftp/shared-folder provider
 
 // A single document tab: editor + syntax highlighter + file state.
@@ -64,9 +65,11 @@ public:
 signals:
     void modificationChanged(bool modified);
     void cursorInfoChanged();
+    void openAsHexRequested(const QString &path);
 
 private:
     CodeEditor *m_editor = nullptr;
+    QAction *m_openHexAction = nullptr;
     SyntaxHighlighter *m_highlighter = nullptr;
     QString m_filePath;
     QString m_encoding = "UTF-8";

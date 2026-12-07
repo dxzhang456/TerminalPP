@@ -143,6 +143,7 @@ void I18n::loadTable()
     add("&Open...",          "打开(&O)...","開啟(&O)...","&Abrir...",   "&Ouvrir...",    "&Öffnen...",    "&Открыть...",     "開く(&O)...",   "열기(&O)...");
     add("Open as &Hex...",   "以十六进制打开(&H)...","以十六進位開啟(&H)...","Abrir como &hex...","Ouvrir en &hex...","Als &Hex öffnen...","Открыть как &hex...","&Hexで開く...","&Hex로 열기...");
     add("Open as Hex",       "以十六进制打开","以十六進位開啟","Abrir como hex","Ouvrir en hex","Als Hex öffnen","Открыть как hex","Hexで開く","Hex로 열기");
+    add("Open as Picture",   "以图片格式打开","以圖片格式開啟","Abrir como imagen","Ouvrir comme image","Als Bild öffnen","Открыть как изображение","画像形式で開く","이미지 형식으로 열기");
     add("Open &Recent",      "打开最近(&R)","開啟最近(&R)","Abrir &reciente","Récemment &ouverts","&Zuletzt geöffnet","Открыть &недавние","最近開いた(&R)","최근 &열기");
     add("(no recent files)", "(无最近文件)","(無最近檔案)","(sin archivos recientes)","(aucun fichier récent)","(keine zuletzt geöffneten Dateien)","(нет недавних файлов)","(最近のファイルなし)","(최근 파일 없음)");
     add("Clear Recent Files","清除最近文件","清除最近檔案","Borrar archivos recientes","Effacer les fichiers récents","Zuletzt geöffnete löschen","Очистить недавние файлы","最近のファイルをクリア","최근 파일 지우기");

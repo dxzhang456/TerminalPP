@@ -82,7 +82,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName("TerminalPP");
     QApplication::setApplicationVersion("1.0.0");
     QApplication::setStyle(QStyleFactory::create("Fusion"));
-    QApplication::setWindowIcon(QIcon(":/icon.png"));
+    QApplication::setWindowIcon(QIcon(":/icon.ico"));
 
     // --- Single-instance check (BEFORE building the window) ---
     // If a primary instance is already running, forward our file list to it and

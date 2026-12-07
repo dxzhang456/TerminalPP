@@ -3,6 +3,10 @@
 #include "cloud/cloudprovider.h"   // complete type needed for QPointer<CloudProvider>
 
 #include <QVBoxLayout>
+#include <QToolBar>
+#include <QAction>
+#include <QFileInfo>
+#include "core/iconfactory.h"
 #include <QFile>
 #include <QFileInfo>
 #include "core/i18n.h"
@@ -67,6 +71,21 @@ EditorTab::EditorTab(QWidget *parent)
 
     QVBoxLayout *l = new QVBoxLayout(this);
     l->setContentsMargins(0, 0, 0, 0);
+    auto *toolbar = new QToolBar(this);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toolbar->setIconSize(QSize(18, 18));
+    m_openHexAction = toolbar->addAction(
+        IconFactory::makeVectorToolIcon(QStringLiteral("As Hex")), TRc("Open as Hex"));
+    m_openHexAction->setEnabled(false);
+    connect(m_openHexAction, &QAction::triggered, this, [this]() {
+        if (!m_filePath.isEmpty())
+            emit openAsHexRequested(m_filePath);
+    });
+    connect(I18n::instance(), &I18n::languageChanged, this, [this]() {
+        m_openHexAction->setText(TRc("Open as Hex"));
+        m_openHexAction->setToolTip(TRc("Open as Hex"));
+    });
+    l->addWidget(toolbar);
     l->addWidget(m_editor);
 
     connect(m_editor->document(), &QTextDocument::modificationChanged,
@@ -201,6 +220,7 @@ bool EditorTab::loadFile(const QString &path, const QString &encoding)
     m_editor->document()->setModified(false);
 
     m_filePath = path;
+    m_openHexAction->setEnabled(true);
     detectLanguageFromPath();
     return true;
 }
@@ -228,6 +248,7 @@ bool EditorTab::saveFile(const QString &path)
     file.close();
 
     m_filePath = path;
+    m_openHexAction->setEnabled(true);
     m_editor->document()->setModified(false);
     detectLanguageFromPath();
     return true;

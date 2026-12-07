@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QColor>
 #include <QString>
+#include <QStringDecoder>
 
 // A terminal cell: one character + attributes.
 //
@@ -105,7 +106,7 @@ private:
     // Escape parsing state machine.
     enum State { Normal, Escape, Csi, Osc } m_state = Normal;
     QString m_collect;
-    QByteArray m_utf8Pending;
+    QStringDecoder m_utf8Decoder { QStringConverter::Utf8 };
 };
 
 #endif // ANSIPARSER_H
