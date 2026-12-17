@@ -1542,4 +1542,35 @@ void I18n::loadTable()
     add("Fill Form",         "填写表单",  "填寫表單",  "Rellenar formulario","Remplir le formulaire","Formular ausfüllen","Заполнить форму","フォームに入力","양식 채우기");
     add("No fillable text fields were found in this PDF.","此 PDF 中未找到可填写的文本字段。","此 PDF 中找不到可填寫的文字欄位。","No se encontraron campos de texto rellenables en este PDF.","Aucun champ de texte remplissable trouvé dans ce PDF.","In diesem PDF wurden keine ausfüllbaren Textfelder gefunden.","В этом PDF не найдено заполняемых текстовых полей.","この PDF には入力可能なテキストフィールドがありません。","이 PDF에서 입력 가능한 텍스트 필드를 찾을 수 없습니다.");
     add("Filled %1 field(s).","已填写 %1 个字段。","已填寫 %1 個欄位。","Se rellenaron %1 campo(s).","%1 champ(s) rempli(s).","%1 Feld(er) ausgefüllt.","Заполнено полей: %1.","%1 件のフィールドに入力しました。","%1개 필드를 채웠습니다.");
+
+    // Remote browser (cloud drive / shared folder / SFTP / FTP): copy / cut / paste / delete.
+    add("Cut",               "剪切",      "剪下",      "Cortar",       "Couper",        "Ausschneiden",  "Вырезать",        "切り取り",      "잘라내기");
+    add("Paste",             "粘贴",      "貼上",      "Pegar",        "Coller",        "Einfügen",      "Вставить",        "貼り付け",      "붙여넣기");
+    add("Paste into Folder", "粘贴到此文件夹","貼上到此資料夾","Pegar en la carpeta","Coller dans le dossier","In Ordner einfügen","Вставить в папку","フォルダーに貼り付け","폴더에 붙여넣기");
+    add("Select All",        "全选",      "全選",      "Seleccionar todo","Tout sélectionner","Alles auswählen","Выделить всё",  "すべて選択",    "모두 선택");
+    add("Delete Selected",   "删除所选",  "刪除所選",  "Eliminar selección","Supprimer la sélection","Auswahl löschen","Удалить выбранное","選択項目を削除","선택 항목 삭제");
+    add("Delete %1 selected files/folders and all their contents?",
+        "删除所选的 %1 个文件/文件夹及其全部内容？","刪除所選的 %1 個檔案/資料夾及其全部內容？",
+        "¿Eliminar %1 archivos/carpetas seleccionados y todo su contenido?",
+        "Supprimer les %1 fichiers/dossiers sélectionnés et tout leur contenu ?",
+        "%1 ausgewählte Dateien/Ordner samt Inhalt löschen?",
+        "Удалить выбранные файлы/папки (%1) со всем содержимым?",
+        "選択した %1 個のファイル/フォルダーとその内容をすべて削除しますか？",
+        "선택한 파일/폴더 %1개와 그 안의 모든 내용을 삭제할까요?");
+    add("Nothing selected.", "未选择任何项目。","未選取任何項目。","No hay nada seleccionado.","Aucune sélection.","Nichts ausgewählt.","Ничего не выбрано.","何も選択されていません。","선택된 항목이 없습니다.");
+    add("Cut %1 item(s) to the clipboard.","已剪切 %1 个项目到剪贴板。","已剪下 %1 個項目到剪貼簿。","Se cortaron %1 elemento(s) al portapapeles.","%1 élément(s) coupé(s) dans le presse-papiers.","%1 Element(e) in die Zwischenablage ausgeschnitten.","Вырезано в буфер обмена: %1.","%1 個の項目をクリップボードに切り取りました。","%1개 항목을 클립보드로 잘라냈습니다.");
+    add("Copied %1 item(s) to the clipboard.","已复制 %1 个项目到剪贴板。","已複製 %1 個項目到剪貼簿。","Se copiaron %1 elemento(s) al portapapeles.","%1 élément(s) copié(s) dans le presse-papiers.","%1 Element(e) in die Zwischenablage kopiert.","Скопировано в буфер обмена: %1.","%1 個の項目をクリップボードにコピーしました。","%1개 항목을 클립보드에 복사했습니다.");
+    add("The clipboard is empty.","剪贴板为空。","剪貼簿是空的。","El portapapeles está vacío.","Le presse-papiers est vide.","Die Zwischenablage ist leer.","Буфер обмена пуст.","クリップボードは空です。","클립보드가 비어 있습니다.");
+    add("A paste operation is already running.","已有粘贴操作正在进行。","已有貼上作業正在進行。","Ya hay una operación de pegado en curso.","Une opération de collage est déjà en cours.","Ein Einfügevorgang läuft bereits.","Операция вставки уже выполняется.","貼り付け処理はすでに実行中です。","붙여넣기 작업이 이미 진행 중입니다.");
+    add("The source connection of the clipboard items has been closed.","剪贴板中项目的源连接已关闭。","剪貼簿中項目的來源連線已關閉。","La conexión de origen de los elementos del portapapeles se ha cerrado.","La connexion source des éléments du presse-papiers a été fermée.","Die Quellverbindung der Elemente in der Zwischenablage wurde geschlossen.","Исходное подключение элементов буфера обмена закрыто.","クリップボード項目の接続元は閉じられています。","클립보드 항목의 원본 연결이 닫혔습니다.");
+    add("Cannot paste a folder into itself.","不能将文件夹粘贴到其自身中。","無法將資料夾貼上到其自身中。","No se puede pegar una carpeta dentro de sí misma.","Impossible de coller un dossier dans lui-même.","Ein Ordner kann nicht in sich selbst eingefügt werden.","Нельзя вставить папку саму в себя.","フォルダーをそれ自身の中に貼り付けることはできません。","폴더를 자기 자신 안에 붙여넣을 수 없습니다.");
+    add("The items are already in this folder.","这些项目已在此文件夹中。","這些項目已在此資料夾中。","Los elementos ya están en esta carpeta.","Les éléments sont déjà dans ce dossier.","Die Elemente befinden sich bereits in diesem Ordner.","Эти элементы уже находятся в этой папке.","項目はすでにこのフォルダーにあります。","항목이 이미 이 폴더에 있습니다.");
+    add("Pasting %1 item(s)…","正在粘贴 %1 个项目…","正在貼上 %1 個項目…","Pegando %1 elemento(s)…","Collage de %1 élément(s)…","%1 Element(e) werden eingefügt…","Вставка элементов: %1…","%1 個の項目を貼り付けています…","%1개 항목을 붙여넣는 중…");
+    add("Moving %1…","正在移动 %1…","正在移動 %1…","Moviendo %1…","Déplacement de %1…","%1 wird verschoben…","Перемещение %1…","%1 を移動しています…","%1 이동 중…");
+    add("Reading folder %1…","正在读取文件夹 %1…","正在讀取資料夾 %1…","Leyendo la carpeta %1…","Lecture du dossier %1…","Ordner %1 wird gelesen…","Чтение папки %1…","フォルダー %1 を読み込んでいます…","%1 폴더를 읽는 중…");
+    add("Timed out","超时","逾時","Tiempo de espera agotado","Délai dépassé","Zeitüberschreitung","Время ожидания истекло","タイムアウト","시간 초과");
+    add("Moved %1 item(s).","已移动 %1 个项目。","已移動 %1 個項目。","Se movieron %1 elemento(s).","%1 élément(s) déplacé(s).","%1 Element(e) verschoben.","Перемещено элементов: %1.","%1 個の項目を移動しました。","%1개 항목을 이동했습니다.");
+    add("Pasted %1 item(s).","已粘贴 %1 个项目。","已貼上 %1 個項目。","Se pegaron %1 elemento(s).","%1 élément(s) collé(s).","%1 Element(e) eingefügt.","Вставлено элементов: %1.","%1 個の項目を貼り付けました。","%1개 항목을 붙여넣었습니다.");
+    add("Paste finished with %1 error(s); the source items were kept.","粘贴完成，但有 %1 个错误；源项目已保留。","貼上完成，但有 %1 個錯誤；來源項目已保留。","Pegado finalizado con %1 error(es); se conservaron los elementos de origen.","Collage terminé avec %1 erreur(s) ; les éléments source ont été conservés.","Einfügen mit %1 Fehler(n) beendet; die Quellelemente wurden beibehalten.","Вставка завершена с ошибками (%1); исходные элементы сохранены.","貼り付けは %1 件のエラーで終了しました。元の項目は保持されています。","붙여넣기가 %1개 오류와 함께 끝났습니다. 원본 항목은 유지되었습니다.");
+    add("Paste finished with %1 error(s).","粘贴完成，但有 %1 个错误。","貼上完成，但有 %1 個錯誤。","Pegado finalizado con %1 error(es).","Collage terminé avec %1 erreur(s).","Einfügen mit %1 Fehler(n) beendet.","Вставка завершена с ошибками: %1.","貼り付けは %1 件のエラーで終了しました。","붙여넣기가 %1개 오류와 함께 끝났습니다.");
 }

@@ -270,12 +270,13 @@ ls /mingw64/lib/libssh2* >/dev/null && echo "libssh2 OK"
 ### 4. 一键编译 + 打包
 环境就绪后，运行脚本（脚本内部已自动 `export PATH=/mingw64/bin:...`，所以**用哪个 MSYS2 子终端都行**，甚至直接从 Windows CMD 调用）：
 ```bash
-# 在 MSYS2 终端里：
-bash /c/dx/myaiprojects/terminal++/TerminalPP/build-msys2.sh
+# 在 MSYS2 终端里（先 cd 到 TerminalPP 项目根目录）：
+bash ./build-msys2.sh
 ```
-或直接从 Windows CMD / PowerShell：
-```powershell
-C:\msys64\usr\bin\bash.exe -lc "bash /c/dx/myaiprojects/terminal++/TerminalPP/build-msys2.sh"
+或直接从 Windows CMD（先 cd 到 TerminalPP 项目根目录；`CHERE_INVOKING=1` 让 bash 保持当前目录）：
+```bat
+set CHERE_INVOKING=1
+<MSYS2安装目录>\usr\bin\bash.exe -lc "bash ./build-msys2.sh"
 ```
 脚本会依次执行：`[1/4] moc` → `[2/4] rcc` → `[2b] 图标` → `[3/4] 编译+链接` → `[4/4] 打包到 dist/`，
 最后打印 `DONE. Portable build in: .../dist/TerminalPP.exe (41 DLLs bundled)`。
@@ -298,7 +299,7 @@ C:\msys64\usr\bin\bash.exe -lc "bash /c/dx/myaiprojects/terminal++/TerminalPP/bu
 - **`Qt6SerialPort` 相关链接错误**：未装 `mingw-w64-x86_64-qt6-serialport`。
 - **`rm: cannot remove '.../dist': Device or resource busy`**：上一次运行的 `TerminalPP.exe` 仍开着，先关掉程序（或 `taskkill /IM TerminalPP.exe /F`）再重跑；该提示不影响编译本身。
 - **exe 没有文件图标**：未装 Pillow（`icon.ico` 跳过），窗口/任务栏图标仍通过 qrc 生效；装 `mingw-w64-x86_64-python-pillow` 后重跑即可。
-- **路径**：把示例中的 `/c/dx/myaiprojects/terminal++/TerminalPP` 换成你本机的实际路径（MSYS2 下 `C:\` 对应 `/c/`）。
+- **路径**：所有命令均使用相对路径，请先 `cd` 到 `TerminalPP` 项目根目录再执行（`build-msys2.sh` 内部也以自身所在目录为基准定位 `src/`、`build/`、`dist/`）。
 
 ---
 
@@ -307,7 +308,7 @@ C:\msys64\usr\bin\bash.exe -lc "bash /c/dx/myaiprojects/terminal++/TerminalPP/bu
 ### 方式 B：CMake（MSYS2 环境内）
 ```bash
 export PATH=/mingw64/bin:/usr/bin:/bin
-cd /c/dx/myaiprojects/terminal++/TerminalPP
+cd TerminalPP        # 项目根目录（相对路径）
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/mingw64
 cmake --build build -j
 # 可执行文件: build/TerminalPP.exe （运行时需 /mingw64/bin 在 PATH，或用 build-msys2.sh 的打包步骤）

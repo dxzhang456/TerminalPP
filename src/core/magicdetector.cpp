@@ -17,8 +17,7 @@
 // Thread-safe wrapper around a libmagic `magic_t` cookie.
 // Automatically locates the `magic.mgc` database file:
 //   1. Next to the executable (<app_dir>/magic.mgc or <app_dir>/share/misc/magic.mgc)
-//   2. In the MSYS2 mingw64 default location (/mingw64/share/misc/magic.mgc)
-//   3. Default libmagic compiled-in path (NULL passed to magic_load)
+//   2. Default libmagic compiled-in path (NULL passed to magic_load)
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -102,9 +101,7 @@ private:
         const QString appDir = QCoreApplication::applicationDirPath();
         const QStringList candidates = {
             appDir + "/magic.mgc",
-            appDir + "/share/misc/magic.mgc",
-            "C:/msys64/mingw64/share/misc/magic.mgc",
-            "/mingw64/share/misc/magic.mgc"
+            appDir + "/share/misc/magic.mgc"
         };
         for (const QString &c : candidates) {
             if (QFile::exists(c))

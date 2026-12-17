@@ -27,7 +27,7 @@
 #  mingw-w64-clang-aarch64-* for arm64). The script falls back with a clear
 #  error if the needed toolchain is missing.
 #
-#  Run:   C:\msys64\usr\bin\bash.exe -lc "bash /c/path/to/TerminalPP/build-msys2.sh"
+#  Run (from the TerminalPP project root):   bash ./build-msys2.sh
 # =============================================================================
 set -u
 
@@ -378,17 +378,13 @@ done
 #       Pdfium-Win64/pdfium.dll       (x86_64)
 #       Pdfium-Win32/pdfium.dll       (i686)
 #       Pdfium-Arm64/pdfium.dll       (aarch64)
-# We pick the folder matching the current build target. For backward
-# compatibility we also look at a few legacy / system locations (used by
-# older setups).
+# We pick the folder matching the current build target (all paths are
+# relative to the project root).
 mkdir -p "$DIST/pdfium"
 PDFIUM_SRCS=(
     "$PROJ/thirdparty/pdfium/$PDFIUM_SUBDIR/pdfium.dll"
     "$PROJ/thirdparty/pdfium${DIST_SUFFIX}/pdfium.dll"
     "$PROJ/thirdparty/pdfium/pdfium.dll"
-    "/c/Program Files/Netskope/EPDLP/win/pdfium.dll"
-    "/c/Program Files (x86)/Netskope/EPDLP Deployment/x64/pdfium.dll"
-    "/c/Program Files/Windows Defender Advanced Threat Protection/Classification/Dprt/pdfium.dll"
 )
 if [ ! -f "$DIST/pdfium/pdfium.dll" ]; then
     for src in "${PDFIUM_SRCS[@]}"; do

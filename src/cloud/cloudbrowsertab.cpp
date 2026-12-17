@@ -28,12 +28,145 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QStringConverter>
+#include <QDrag>
+#include <QMimeData>
+#include <QDropEvent>
+#include <QShortcut>
+#include <QTimer>
+#include <QDateTime>
+#include <QSet>
+#include <QPointer>
+#include <functional>
+#include <memory>
 
 static QString TRc(const char *s) { return I18n::instance()->tr(QString::fromUtf8(s)); }
 
 namespace {
+// ---- shared remote clipboard (one for all browser tabs) --------------------
+struct RemoteClipboard {
+    QPointer<CloudProvider> provider;   // source connection (null once closed)
+    QPointer<CloudBrowserTab> tab;      // source tab (refreshed after a cut)
+    QString title;
+    QVector<CloudEntry> entries;
+    bool cut = false;
+    void clear() { provider.clear(); tab.clear(); title.clear(); entries.clear(); cut = false; }
+};
+RemoteClipboard &remoteClipboard() { static RemoteClipboard c; return c; }
+
+// ---- one-shot wait for a provider signal --------------------------------
+// Provider signals carry no request id, so the paste engine runs exactly one
+// remote operation at a time and waits for its first completion/error signal.
+struct OpWait {
+    QVector<QMetaObject::Connection> conns;
+    QPointer<QTimer> timer;
+    bool fired = false;
+};
+using OpWaitPtr = std::shared_ptr<OpWait>;
+
+bool claimWait(const OpWaitPtr &w)
+{
+    if (w->fired) return false;
+    w->fired = true;
+    for (const auto &c : w->conns) QObject::disconnect(c);
+    w->conns.clear();
+    if (w->timer) { w->timer->stop(); w->timer->deleteLater(); }
+    return true;
+}
+
+void armTimeout(QObject *ctx, const OpWaitPtr &w, int ms, std::function<void()> onTimeout)
+{
+    auto *t = new QTimer(ctx);
+    t->setSingleShot(true);
+    w->timer = t;
+    QObject::connect(t, &QTimer::timeout, ctx, [w, onTimeout]() {
+        if (claimWait(w)) onTimeout();
+    });
+    t->start(ms);
+}
+
+const int kOpTimeoutMs   = 60000;    // rename / delete
+const int kDirTimeoutMs  = 15000;    // mkdir (some backends stay silent)
+const int kListTimeoutMs = 120000;   // folder listing
+
+// ---- remote path helpers --------------------------------------------------
+QString normRemote(QString p)
+{
+    while (p.size() > 1 && (p.endsWith('/') || p.endsWith('\\')))
+        p.chop(1);
+    return p;
+}
+
+QString parentOf(const QString &path)
+{
+    const QString p = normRemote(path);
+    const int i = qMax(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+    if (i <= 0) return QStringLiteral("/");
+    return p.left(i);
+}
+
+QString joinRemote(QString a, const QString &rel)
+{
+    if (rel.isEmpty()) return a;
+    const QChar sep = (a.contains('\\') && !a.contains('/')) ? QChar('\\') : QChar('/');
+    QString r = rel;
+    if (sep == '\\') r.replace('/', '\\');
+    if (!a.endsWith(sep)) a += sep;
+    a += r;
+    // Collapse accidental doubled separators, but keep a leading UNC "//" / "\\".
+    const QString dbl = QString(sep) + sep;
+    const bool unc = a.startsWith(dbl);
+    QString body = unc ? a.mid(2) : a;
+    while (body.contains(dbl)) body.replace(dbl, QString(sep));
+    return unc ? dbl + body : body;
+}
+
+// "name - Copy.ext", "name - Copy (2).ext", ... (the word is translated).
+QString uniqueCopyName(const QString &name, bool isDir, const QSet<QString> &taken)
+{
+    QString base = name, ext;
+    if (!isDir) {
+        const int dot = name.lastIndexOf('.');
+        if (dot > 0) { base = name.left(dot); ext = name.mid(dot); }
+    }
+    const QString tag = TRc("Copy");
+    for (int n = 1; ; ++n) {
+        const QString cand = (n == 1)
+            ? base + QStringLiteral(" - ") + tag + ext
+            : base + QStringLiteral(" - ") + tag + QStringLiteral(" (")
+                  + QString::number(n) + QStringLiteral(")") + ext;
+        if (!taken.contains(cand.toLower())) return cand;
+    }
+}
+
 enum Column { ColName = 0, ColSize, ColModified, ColCount };
 const int RoleIndex = Qt::UserRole + 1;   // index into m_entries
+
+class RemoteTree : public QTreeWidget {
+public:
+    using QTreeWidget::QTreeWidget;
+    std::function<void(QTreeWidgetItem *)> moveSelection;
+protected:
+    void startDrag(Qt::DropActions) override {
+        QDrag drag(this);
+        auto *mime = new QMimeData;
+        mime->setData("application/x-terminalpp-remote", "move");
+        drag.setMimeData(mime);
+        drag.exec(Qt::MoveAction);
+    }
+    void dragEnterEvent(QDragEnterEvent *e) override {
+        if (e->source() == this) e->acceptProposedAction();
+    }
+    void dragMoveEvent(QDragMoveEvent *e) override {
+        if (e->source() == this) e->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent *e) override {
+        if (e->source() != this) return;
+        auto *target = itemAt(e->position().toPoint());
+        if (target && moveSelection) moveSelection(target);
+        e->setDropAction(Qt::MoveAction);
+        e->accept();
+    }
+};
 
 QString humanSize(qint64 bytes, bool isDir)
 {
@@ -78,7 +211,19 @@ CloudBrowserTab::CloudBrowserTab(CloudProvider *provider, const QString &title,
     tb->addWidget(m_pathEdit);
     outer->addWidget(tb);
 
-    m_tree = new QTreeWidget(this);
+    auto *remoteTree = new RemoteTree(this);
+    m_tree = remoteTree;
+    m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_tree->setDragEnabled(true);
+    m_tree->setAcceptDrops(true);
+    m_tree->setDropIndicatorShown(true);
+    remoteTree->moveSelection = [this](QTreeWidgetItem *target) {
+        const int i = target->data(ColName, RoleIndex).toInt();
+        if (i >= 0 && i < m_entries.size() && m_entries[i].isDir)
+            moveSelectedTo(m_entries[i].path);
+    };
+    auto *deleteKey = new QShortcut(QKeySequence::Delete, m_tree);
+    connect(deleteKey, &QShortcut::activated, this, &CloudBrowserTab::deleteSelected);
     m_tree->setColumnCount(ColCount);
     m_tree->setHeaderLabels({TRc("Name"), TRc("Size"), TRc("Modified")});
     m_tree->setRootIsDecorated(false);
@@ -304,10 +449,63 @@ void CloudBrowserTab::onItemActivated(QTreeWidgetItem *item, int)
 void CloudBrowserTab::onContextMenu(const QPoint &pos)
 {
     QTreeWidgetItem *item = m_tree->itemAt(pos);
-    if (!item) return;
+    const QPoint gpos = m_tree->viewport()->mapToGlobal(pos);
+
+    // Copy / Cut / Paste (+ optional "Paste into Folder") block shared by
+    // every variant of the menu. All labels go through TRc() (multilingual).
+    auto addClipboardActions = [this](QMenu &m, bool haveSelection,
+                                      const QString &folderTarget) {
+        const bool canPaste = clipboardHasItems() && !m_paste;
+        QAction *c = m.addAction(TRc("Copy"), this, &CloudBrowserTab::copySelection);
+        c->setShortcut(QKeySequence::Copy);
+        c->setEnabled(haveSelection);
+        QAction *x = m.addAction(TRc("Cut"), this, &CloudBrowserTab::cutSelection);
+        x->setShortcut(QKeySequence::Cut);
+        x->setEnabled(haveSelection);
+        QAction *p = m.addAction(TRc("Paste"), this, &CloudBrowserTab::pasteClipboard);
+        p->setShortcut(QKeySequence::Paste);
+        p->setEnabled(canPaste);
+        if (!folderTarget.isEmpty()) {
+            QAction *pf = m.addAction(TRc("Paste into Folder"), this,
+                                      [this, folderTarget]() { pasteInto(folderTarget); });
+            pf->setEnabled(canPaste);
+        }
+    };
+
+    // Right-click on empty space: paste into the current folder etc.
+    if (!item) {
+        m_tree->clearSelection();
+        QMenu menu(this);
+        addClipboardActions(menu, false, QString());
+        menu.addSeparator();
+        menu.addAction(TRc("Select All"), this, &CloudBrowserTab::selectAllEntries)
+            ->setShortcut(QKeySequence::SelectAll);
+        menu.addAction(TRc("New Folder..."), this, &CloudBrowserTab::makeFolder);
+        menu.addAction(TRc("Refresh"), this, &CloudBrowserTab::refresh);
+        menu.exec(gpos);
+        return;
+    }
+
     int idx = item->data(ColName, RoleIndex).toInt();
     if (idx < 0 || idx >= m_entries.size()) return;
     const CloudEntry e = m_entries[idx];
+    if (!item->isSelected()) {
+        m_tree->clearSelection();
+        item->setSelected(true);
+    }
+    // Several files / folders selected: batch operations.
+    if (m_tree->selectedItems().size() > 1) {
+        QMenu batch(this);
+        addClipboardActions(batch, true, QString());
+        batch.addSeparator();
+        batch.addAction(TRc("Select All"), this, &CloudBrowserTab::selectAllEntries)
+            ->setShortcut(QKeySequence::SelectAll);
+        batch.addSeparator();
+        batch.addAction(TRc("Delete Selected"), this, &CloudBrowserTab::deleteSelected)
+            ->setShortcut(QKeySequence::Delete);
+        batch.exec(gpos);
+        return;
+    }
 
     QMenu menu(this);
     if (e.isDir) {
@@ -325,8 +523,11 @@ void CloudBrowserTab::onContextMenu(const QPoint &pos)
                 startFolderDownload(e, local + "/" + e.name);
         });
         menu.addSeparator();
+        addClipboardActions(menu, true, e.path);
+        menu.addSeparator();
         menu.addAction(TRc("Rename..."), this, [this, e]() { actionRename(e); });
-        menu.addAction(TRc("Delete"), this, [this, e]() { actionDelete(e); });
+        menu.addAction(TRc("Delete"), this, [this, e]() { actionDelete(e); })
+            ->setShortcut(QKeySequence::Delete);
     } else {
         const Kind k = classify(e.name);
         // Open (internal) for text/image.
@@ -354,8 +555,11 @@ void CloudBrowserTab::onContextMenu(const QPoint &pos)
         menu.addSeparator();
         menu.addAction(TRc("Download..."), this, [this, e]() { actionDownload(e); });
         menu.addSeparator();
+        addClipboardActions(menu, true, QString());
+        menu.addSeparator();
         menu.addAction(TRc("Rename..."), this, [this, e]() { actionRename(e); });
-        menu.addAction(TRc("Delete"), this, [this, e]() { actionDelete(e); });
+        menu.addAction(TRc("Delete"), this, [this, e]() { actionDelete(e); })
+            ->setShortcut(QKeySequence::Delete);
     }
     menu.exec(m_tree->viewport()->mapToGlobal(pos));
 }
@@ -1104,6 +1308,7 @@ void CloudBrowserTab::pumpFolderDelete()
     m_folderDel.reset();
     emit statusMessage(TRc("Deleted %1 file(s).").arg(totalDeleted));
     refresh();
+    QTimer::singleShot(0, this, &CloudBrowserTab::deleteNext);
 }
 
 // Rename a file or folder. Prompts for the new name (pre-filled with the
@@ -1139,6 +1344,478 @@ void CloudBrowserTab::actionRename(const CloudEntry &e)
             emit statusMessage(TRc("Rename failed: %1").arg(msg));
         });
     m_provider->rename(e.path, trimmed);
+}
+
+QVector<CloudEntry> CloudBrowserTab::selectedEntries() const
+{
+    QVector<CloudEntry> entries;
+    for (auto *item : m_tree->selectedItems()) {
+        int i = item->data(ColName, RoleIndex).toInt();
+        if (i >= 0 && i < m_entries.size()) entries.append(m_entries[i]);
+    }
+    return entries;
+}
+
+void CloudBrowserTab::deleteSelected()
+{
+    if (m_folderDel || !m_deleteQueue.isEmpty()) {
+        emit statusMessage(TRc("A delete operation is already running."));
+        return;
+    }
+    const auto entries = selectedEntries();
+    if (entries.isEmpty()) return;
+    if (QMessageBox::question(this, TRc("Delete"),
+            TRc("Delete %1 selected files/folders and all their contents?").arg(entries.size()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    for (const auto &e : entries) m_deleteQueue.enqueue(e);
+    deleteNext();
+}
+
+void CloudBrowserTab::deleteNext()
+{
+    if (m_deleteQueue.isEmpty()) return;
+    const auto e = m_deleteQueue.dequeue();
+    if (e.isDir) {
+        startFolderDelete(e);
+        return;
+    }
+    auto connections = std::make_shared<QVector<QMetaObject::Connection>>();
+    auto next = [this, connections]() {
+        for (const auto &c : *connections) disconnect(c);
+        connections->clear();
+        QTimer::singleShot(0, this, &CloudBrowserTab::deleteNext);
+    };
+    connections->append(connect(m_provider, &CloudProvider::operationFinished, this, next));
+    connections->append(connect(m_provider, &CloudProvider::errorOccurred, this,
+        [next](const QString &) { next(); }));
+    trackedDelete(e.path, false, e.name);
+}
+
+void CloudBrowserTab::moveSelectedTo(const QString &destination)
+{
+    const QString backend = m_provider->providerName().toLower();
+    if (!backend.contains("ftp") && !backend.contains("smb") && !backend.contains("share")) {
+        emit statusMessage(TRc("Moving is not supported by this provider."));
+        return;
+    }
+    const auto entries = selectedEntries();
+    for (const auto &e : entries)
+        if (destination == e.path || destination.startsWith(e.path + "/")) {
+            emit statusMessage(TRc("Cannot move a folder into itself."));
+            return;
+        }
+    if (entries.isEmpty()) return;
+    if (QMessageBox::question(this, TRc("Move"),
+            TRc("Move %1 selected items to %2?").arg(entries.size()).arg(destination),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    // These path-based backends resolve rename names relative to the source parent.
+    for (const auto &e : entries) {
+        const QString parent = e.path.left(e.path.lastIndexOf('/'));
+        const QString name = QDir(parent.isEmpty() ? "/" : parent)
+                                 .relativeFilePath(destination + "/" + e.name);
+        m_provider->rename(e.path, name);
+    }
+    connect(m_provider, &CloudProvider::operationFinished, this,
+            &CloudBrowserTab::refresh, Qt::UniqueConnection);
+}
+
+// ===========================================================================
+// Copy / Cut / Paste
+// ===========================================================================
+bool CloudBrowserTab::clipboardHasItems()
+{
+    return !remoteClipboard().entries.isEmpty();
+}
+
+void CloudBrowserTab::copySelection()    { putSelectionOnClipboard(false); }
+void CloudBrowserTab::cutSelection()     { putSelectionOnClipboard(true); }
+void CloudBrowserTab::pasteClipboard()   { pasteInto(m_currentPath); }
+void CloudBrowserTab::selectAllEntries() { m_tree->selectAll(); }
+
+void CloudBrowserTab::putSelectionOnClipboard(bool cut)
+{
+    const auto entries = selectedEntries();
+    if (entries.isEmpty()) {
+        emit statusMessage(TRc("Nothing selected."));
+        return;
+    }
+    RemoteClipboard &c = remoteClipboard();
+    c.provider = m_provider;
+    c.tab = this;
+    c.title = m_title;
+    c.entries = entries;
+    c.cut = cut;
+    emit statusMessage((cut ? TRc("Cut %1 item(s) to the clipboard.")
+                            : TRc("Copied %1 item(s) to the clipboard."))
+                           .arg(entries.size()));
+}
+
+void CloudBrowserTab::pasteInto(const QString &destDir)
+{
+    RemoteClipboard &c = remoteClipboard();
+    if (c.entries.isEmpty()) {
+        emit statusMessage(TRc("The clipboard is empty."));
+        return;
+    }
+    if (m_paste) {
+        emit statusMessage(TRc("A paste operation is already running."));
+        return;
+    }
+    if (!c.provider) {
+        c.clear();
+        emit statusMessage(TRc("The source connection of the clipboard items has been closed."));
+        return;
+    }
+
+    const bool same = (c.provider.data() == m_provider);
+    const QString destNorm = normRemote(destDir);
+    if (same) {
+        for (const CloudEntry &e : c.entries) {
+            const QString p = normRemote(e.path);
+            if (e.isDir && (destNorm == p || destNorm.startsWith(p + "/")
+                            || destNorm.startsWith(p + "\\"))) {
+                emit statusMessage(TRc("Cannot paste a folder into itself."));
+                return;
+            }
+        }
+        if (c.cut) {
+            bool allHere = true;
+            for (const CloudEntry &e : c.entries)
+                if (normRemote(parentOf(e.path)) != destNorm) { allHere = false; break; }
+            if (allHere) {
+                emit statusMessage(TRc("The items are already in this folder."));
+                return;
+            }
+        }
+    }
+
+    auto job = std::make_unique<PasteJob>();
+    job->src = c.provider;
+    job->srcTab = c.tab;
+    job->srcTitle = c.title;
+    job->destDir = destDir;
+    job->cut = c.cut;
+    job->roots = c.entries;
+
+    // Target names: avoid clobbering items that already exist in the folder
+    // we are looking at ("name - Copy", "name - Copy (2)", ...).
+    QSet<QString> taken;
+    if (destNorm == normRemote(m_currentPath))
+        for (const CloudEntry &e : m_entries) taken.insert(e.name.toLower());
+    for (const CloudEntry &e : job->roots) {
+        QString n = e.name;
+        if (taken.contains(n.toLower()))
+            n = uniqueCopyName(n, e.isDir, taken);
+        taken.insert(n.toLower());
+        job->rootNames << n;
+    }
+
+    const QString backend = m_provider->providerName().toLower();
+    const bool pathBased = backend.contains("ftp") || backend.contains("smb")
+                           || backend.contains("share");
+    if (same && c.cut && pathBased) {
+        // Same connection, path-based backend: a server-side rename is a move.
+        job->phase = PasteJob::Rename;
+    } else {
+        // Generic route: download into a local staging folder, then upload.
+        job->phase = PasteJob::List;
+        job->stageRoot = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                         + "/TerminalPP-paste/"
+                         + QString::number(QDateTime::currentMSecsSinceEpoch());
+        QDir().mkpath(job->stageRoot);
+        for (int i = 0; i < job->roots.size(); ++i) {
+            const CloudEntry &e = job->roots[i];
+            const QString n = job->rootNames[i];
+            if (e.isDir) {
+                job->relDirs << n;
+                job->srcDirs << e.path;
+                job->dirsToList.enqueue({ e, n });
+            } else {
+                job->files.append({ e, n, true });
+            }
+        }
+    }
+    m_paste = std::move(job);
+    emit statusMessage(TRc("Pasting %1 item(s)…").arg(m_paste->roots.size()));
+    pumpPaste();
+}
+
+void CloudBrowserTab::pumpPaste()
+{
+    if (!m_paste)
+        return;
+    PasteJob &j = *m_paste;
+    auto next = [this]() { QTimer::singleShot(0, this, &CloudBrowserTab::pumpPaste); };
+    auto countFailure = [this]() { if (m_paste) ++m_paste->failures; };
+    CloudProvider *src = j.src.data();
+    TransferManager *tm = TransferManager::instance();
+
+    switch (j.phase) {
+    case PasteJob::Rename: {
+        if (!src || j.index >= j.roots.size()) {
+            if (!src) ++j.failures;
+            j.phase = PasteJob::Done;
+            next();
+            return;
+        }
+        const int i = j.index++;
+        const CloudEntry e = j.roots[i];
+        const QString target = joinRemote(j.destDir, j.rootNames[i]);
+        const QString rel = QDir(parentOf(e.path)).relativeFilePath(target);
+        emit statusMessage(TRc("Moving %1…").arg(e.name));
+        auto w = std::make_shared<OpWait>();
+        w->conns << connect(src, &CloudProvider::operationFinished, this,
+            [w, next]() { if (claimWait(w)) next(); });
+        w->conns << connect(src, &CloudProvider::errorOccurred, this,
+            [this, w, next, countFailure](const QString &msg) {
+                if (!claimWait(w)) return;
+                countFailure();
+                emit statusMessage(TRc("Error: %1").arg(msg));
+                next();
+            });
+        armTimeout(this, w, kOpTimeoutMs, [next, countFailure]() { countFailure(); next(); });
+        src->rename(e.path, rel);
+        return;
+    }
+
+    case PasteJob::List: {
+        if (!src) {
+            ++j.failures;
+            j.phase = PasteJob::Done;
+            next();
+            return;
+        }
+        if (j.dirsToList.isEmpty()) {
+            j.phase = PasteJob::Download;
+            j.index = 0;
+            next();
+            return;
+        }
+        const auto d = j.dirsToList.dequeue();
+        const QString want = normRemote(d.first.path);
+        const QString relBase = d.second;
+        emit statusMessage(TRc("Reading folder %1…").arg(d.first.name));
+        auto w = std::make_shared<OpWait>();
+        w->conns << connect(src, &CloudProvider::listed, this,
+            [this, w, next, want, relBase](const QString &path,
+                                            const QVector<CloudEntry> &entries) {
+                if (!path.isEmpty() && normRemote(path) != want) return;
+                if (!claimWait(w) || !m_paste) return;
+                for (const CloudEntry &c : entries) {
+                    const QString rel = relBase + "/" + c.name;
+                    if (c.isDir) {
+                        m_paste->relDirs << rel;
+                        m_paste->srcDirs << c.path;
+                        m_paste->dirsToList.enqueue({ c, rel });
+                    } else {
+                        m_paste->files.append({ c, rel, true });
+                    }
+                }
+                next();
+            });
+        w->conns << connect(src, &CloudProvider::errorOccurred, this,
+            [this, w, next, countFailure](const QString &msg) {
+                if (!claimWait(w)) return;
+                countFailure();
+                emit statusMessage(TRc("Error: %1").arg(msg));
+                next();
+            });
+        armTimeout(this, w, kListTimeoutMs, [next, countFailure]() { countFailure(); next(); });
+        src->list(d.first.path);
+        return;
+    }
+
+    case PasteJob::Download: {
+        if (j.index >= j.files.size()) {
+            j.phase = PasteJob::MakeDirs;
+            j.index = 0;
+            next();
+            return;
+        }
+        const int i = j.index++;
+        const PasteFile f = j.files[i];
+        if (!src) {
+            j.files[i].ok = false;
+            ++j.failures;
+            next();
+            return;
+        }
+        const QString local = j.stageRoot + "/" + f.rel;
+        QDir().mkpath(QFileInfo(local).absolutePath());
+        QFile::remove(local);
+        emit statusMessage(TRc("Downloading %1…").arg(f.src.name));
+        const int id = tm->begin(TransferItem::Download, j.srcTitle, f.src.name,
+                                 f.src.path, local, src, f.src.size);
+        auto w = std::make_shared<OpWait>();
+        w->conns << connect(src, &CloudProvider::downloadProgress, this,
+            [tm, id](qint64 r, qint64 t) { tm->updateProgress(id, r, t); });
+        w->conns << connect(src, &CloudProvider::downloadFinished, this,
+            [w, tm, id, local, next](const QString &, const QString &lp) {
+                if (lp != local || !claimWait(w)) return;
+                tm->markCompleted(id);
+                next();
+            });
+        w->conns << connect(src, &CloudProvider::errorOccurred, this,
+            [this, w, tm, id, i, next](const QString &msg) {
+                if (!claimWait(w)) return;
+                tm->markFailed(id, msg);
+                if (m_paste && i < m_paste->files.size()) {
+                    m_paste->files[i].ok = false;
+                    ++m_paste->failures;
+                }
+                next();
+            });
+        tm->markRunning(id);
+        src->download(f.src.path, local);
+        return;
+    }
+
+    case PasteJob::MakeDirs: {
+        if (j.index >= j.relDirs.size()) {
+            j.phase = PasteJob::Upload;
+            j.index = 0;
+            next();
+            return;
+        }
+        const QString rel = j.relDirs[j.index++];
+        const int slash = rel.lastIndexOf('/');
+        const QString parent = joinRemote(j.destDir, slash < 0 ? QString() : rel.left(slash));
+        const QString name = slash < 0 ? rel : rel.mid(slash + 1);
+        auto w = std::make_shared<OpWait>();
+        w->conns << connect(m_provider, &CloudProvider::operationFinished, this,
+            [w, next]() { if (claimWait(w)) next(); });
+        // An error here usually means "already exists": keep going.
+        w->conns << connect(m_provider, &CloudProvider::errorOccurred, this,
+            [w, next](const QString &) { if (claimWait(w)) next(); });
+        armTimeout(this, w, kDirTimeoutMs, [next]() { next(); });
+        m_provider->makeDir(parent, name);
+        return;
+    }
+
+    case PasteJob::Upload: {
+        if (j.index >= j.files.size()) {
+            j.phase = (j.cut && j.failures == 0) ? PasteJob::DeleteFiles : PasteJob::Done;
+            j.index = 0;
+            next();
+            return;
+        }
+        const int i = j.index++;
+        const PasteFile f = j.files[i];
+        if (!f.ok) { next(); return; }
+        const QString local = j.stageRoot + "/" + f.rel;
+        const int slash = f.rel.lastIndexOf('/');
+        const QString remoteDir = joinRemote(j.destDir, slash < 0 ? QString() : f.rel.left(slash));
+        const QFileInfo fi(local);
+        emit statusMessage(TRc("Uploading %1…").arg(fi.fileName()));
+        const int id = tm->begin(TransferItem::Upload, m_title, fi.fileName(),
+                                 remoteDir, local, m_provider, fi.size());
+        auto w = std::make_shared<OpWait>();
+        w->conns << connect(m_provider, &CloudProvider::uploadProgress, this,
+            [tm, id, local](const QString &lp, qint64 s, qint64 t) {
+                if (lp == local) tm->updateProgress(id, s, t);
+            });
+        w->conns << connect(m_provider, &CloudProvider::uploadFinished, this,
+            [w, tm, id, local, next](const QString &lp, const QString &) {
+                if (lp != local || !claimWait(w)) return;
+                tm->markCompleted(id);
+                next();
+            });
+        w->conns << connect(m_provider, &CloudProvider::errorOccurred, this,
+            [this, w, tm, id, i, next](const QString &msg) {
+                if (!claimWait(w)) return;
+                tm->markFailed(id, msg);
+                if (m_paste && i < m_paste->files.size()) {
+                    m_paste->files[i].ok = false;
+                    ++m_paste->failures;
+                }
+                next();
+            });
+        tm->markRunning(id);
+        m_provider->upload(local, remoteDir);
+        return;
+    }
+
+    case PasteJob::DeleteFiles:
+    case PasteJob::DeleteDirs: {
+        const bool files = (j.phase == PasteJob::DeleteFiles);
+        if (!src) {
+            ++j.failures;
+            j.phase = PasteJob::Done;
+            next();
+            return;
+        }
+        const int total = files ? j.files.size() : j.srcDirs.size();
+        if (j.index >= total) {
+            j.phase = files ? PasteJob::DeleteDirs : PasteJob::Done;
+            j.index = 0;
+            next();
+            return;
+        }
+        // Folders are removed deepest-first (reverse of the BFS listing order).
+        const QString path = files ? j.files[j.index].src.path
+                                   : j.srcDirs[j.srcDirs.size() - 1 - j.index];
+        const QString name = files ? j.files[j.index].src.name
+                                   : QFileInfo(normRemote(path)).fileName();
+        ++j.index;
+        emit statusMessage(TRc("Deleting %1…").arg(name));
+        const int id = tm->begin(TransferItem::Delete, j.srcTitle, name,
+                                 path, QString(), src, 0);
+        auto w = std::make_shared<OpWait>();
+        w->conns << connect(src, &CloudProvider::operationFinished, this,
+            [w, tm, id, next]() {
+                if (!claimWait(w)) return;
+                tm->markCompleted(id);
+                next();
+            });
+        w->conns << connect(src, &CloudProvider::errorOccurred, this,
+            [w, tm, id, next, countFailure](const QString &msg) {
+                if (!claimWait(w)) return;
+                tm->markFailed(id, msg);
+                countFailure();
+                next();
+            });
+        armTimeout(this, w, kOpTimeoutMs, [tm, id, next, countFailure]() {
+            tm->markFailed(id, TRc("Timed out"));
+            countFailure();
+            next();
+        });
+        tm->markRunning(id);
+        src->remove(path);
+        return;
+    }
+
+    case PasteJob::Done:
+        finishPaste();
+        return;
+    }
+}
+
+void CloudBrowserTab::finishPaste()
+{
+    if (!m_paste)
+        return;
+    const bool cut = m_paste->cut;
+    const int failures = m_paste->failures;
+    const int count = m_paste->roots.size();
+    QPointer<CloudBrowserTab> srcTab = m_paste->srcTab;
+    if (!m_paste->stageRoot.isEmpty())
+        QDir(m_paste->stageRoot).removeRecursively();
+    m_paste.reset();
+
+    if (failures == 0) {
+        if (cut)
+            remoteClipboard().clear();   // a moved item cannot be pasted twice
+        emit statusMessage((cut ? TRc("Moved %1 item(s).") : TRc("Pasted %1 item(s)."))
+                               .arg(count));
+    } else if (cut) {
+        emit statusMessage(TRc("Paste finished with %1 error(s); the source items were kept.")
+                               .arg(failures));
+    } else {
+        emit statusMessage(TRc("Paste finished with %1 error(s).").arg(failures));
+    }
+    refresh();
+    if (cut && srcTab && srcTab != this)
+        srcTab->refresh();
 }
 
 void CloudBrowserTab::applyTheme(const EditorTheme &t)

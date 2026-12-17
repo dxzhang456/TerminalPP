@@ -87,6 +87,9 @@ public:
     void cancel(int id);          // abort an active transfer
     void remove(int id);          // drop a finished/canceled entry from the list
     void retry(int id);           // re-issue a failed/canceled transfer
+    void retryAllFailedUploads();
+    int uploadTracked(const QString &localPath, const QString &remoteDir,
+                      const QString &driveLabel, CloudProvider *provider);
     void clearFinished();         // remove all completed/failed/canceled entries
 
     // Maximum concurrent folder transfer tasks (1 - 1000).

@@ -27,6 +27,7 @@
 #include "cloud/cloudbrowsertab.h"
 #include "cloud/cloudprovider.h"
 #include "cloud/transferpanel.h"
+#include "cloud/transfermanager.h"
 
 #include <QTabWidget>
 #include <QTabBar>
@@ -814,7 +815,8 @@ void MainWindow::maybeSaveBackToRemote(EditorTab *tab)
         });
     statusBar()->showMessage(TR("Updating %1 on %2…").arg(
         QFileInfo(localPath).fileName(), driveLabel), 3000);
-    provider->upload(localPath, remoteDir);
+    if (m_transferDock) m_transferDock->show();
+    TransferManager::instance()->uploadTracked(localPath, remoteDir, driveLabel, provider);
 }
 
 // --------------------------------------------------------------------------
@@ -1555,6 +1557,9 @@ void MainWindow::redo()
 void MainWindow::cut()
 {
     if (EditorTab *t = currentEditorTab()) { t->editor()->cut(); return; }
+    // Cloud drive / shared folder / SFTP / FTP browser: cut selected entries.
+    if (auto *cb = qobject_cast<CloudBrowserTab *>(m_tabs->currentWidget()))
+        cb->cutSelection();
 }
 
 void MainWindow::copy()
@@ -1565,15 +1570,23 @@ void MainWindow::copy()
         return;
     }
     // A PDF tab copies its selected (real) text.
-    if (auto *pdf = qobject_cast<PdfTab *>(m_tabs->currentWidget()))
+    if (auto *pdf = qobject_cast<PdfTab *>(m_tabs->currentWidget())) {
         pdf->copySelectedText();
+        return;
+    }
+    if (auto *cb = qobject_cast<CloudBrowserTab *>(m_tabs->currentWidget()))
+        cb->copySelection();
 }
 
 void MainWindow::paste()
 {
     if (EditorTab *t = currentEditorTab()) { t->editor()->paste(); return; }
-    if (TerminalWidget *term = terminalOf(m_tabs->currentWidget()))
+    if (TerminalWidget *term = terminalOf(m_tabs->currentWidget())) {
         term->pasteClipboard();
+        return;
+    }
+    if (auto *cb = qobject_cast<CloudBrowserTab *>(m_tabs->currentWidget()))
+        cb->pasteClipboard();
 }
 
 void MainWindow::selectAll()
@@ -1583,8 +1596,12 @@ void MainWindow::selectAll()
         term->selectAllVisible();
         return;
     }
-    if (auto *pdf = qobject_cast<PdfTab *>(m_tabs->currentWidget()))
+    if (auto *pdf = qobject_cast<PdfTab *>(m_tabs->currentWidget())) {
         pdf->selectAllText();
+        return;
+    }
+    if (auto *cb = qobject_cast<CloudBrowserTab *>(m_tabs->currentWidget()))
+        cb->selectAllEntries();
 }
 
 void MainWindow::showFind()

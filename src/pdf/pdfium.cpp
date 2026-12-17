@@ -149,10 +149,8 @@ QStringList candidatePaths()
     // 4) well-known copies shipped by other installed products. Many Windows
     //    machines already have a current PDFium from one of these, which means
     //    real rendering works out of the box with nothing to download.
-    const QString pf   = env.value(QStringLiteral("ProgramFiles"),
-                                   QStringLiteral("C:/Program Files"));
-    const QString pf86 = env.value(QStringLiteral("ProgramFiles(x86)"),
-                                   QStringLiteral("C:/Program Files (x86)"));
+    const QString pf   = env.value(QStringLiteral("ProgramFiles"));
+    const QString pf86 = env.value(QStringLiteral("ProgramFiles(x86)"));
     const QString local = env.value(QStringLiteral("LOCALAPPDATA"));
     for (const QString &base : { pf, pf86 }) {
         if (base.isEmpty()) continue;

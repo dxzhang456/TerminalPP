@@ -4,6 +4,8 @@
 #include <QWidget>
 #include <QVector>
 #include <QQueue>
+#include <QPointer>
+#include <QStringList>
 #include <memory>
 #include "cloudprovider.h"
 #include "editor/thememanager.h"
@@ -61,6 +63,17 @@ public slots:
     void uploadFolder();    // pick a folder and upload it (recreating subdirs)
     void makeFolder();      // create a new remote folder in the current dir
 
+    // Explorer-style clipboard for remote entries. The clipboard is shared by
+    // every browser tab, so items copied/cut in one connection (cloud drive,
+    // shared folder, SFTP, FTP) can be pasted into any other connection.
+    void copySelection();
+    void cutSelection();
+    void pasteClipboard();          // paste into the current folder
+    void selectAllEntries();
+
+public:
+    static bool clipboardHasItems();
+
 private slots:
     void onItemActivated(QTreeWidgetItem *item, int column);
     void onContextMenu(const QPoint &pos);
@@ -75,6 +88,44 @@ private:
     static bool looksLikeText(const QByteArray &sample);
 
     void navigateTo(const QString &path);
+    QVector<CloudEntry> selectedEntries() const;
+    void deleteSelected();
+    void deleteNext();
+    void moveSelectedTo(const QString &destination);
+    QQueue<CloudEntry> m_deleteQueue;
+
+    // ---- copy / cut / paste engine ----------------------------------------
+    // A paste runs as a sequential state machine (one remote operation at a
+    // time, because provider signals carry no request id):
+    //   List -> Download (to a temp staging dir) -> MakeDirs -> Upload
+    //   -> [cut only] DeleteFiles -> DeleteDirs -> Done
+    // A cut within the same path-based connection (SMB / FTP / SFTP) is done
+    // with server-side renames instead (phase Rename).
+    struct PasteFile { CloudEntry src; QString rel; bool ok = true; };
+    struct PasteJob {
+        enum Phase { Rename, List, Download, MakeDirs, Upload,
+                     DeleteFiles, DeleteDirs, Done };
+        QPointer<CloudProvider> src;
+        QPointer<CloudBrowserTab> srcTab;
+        QString srcTitle;
+        QString destDir;
+        QString stageRoot;
+        bool cut = false;
+        QVector<CloudEntry> roots;
+        QStringList rootNames;                       // target names in destDir
+        QQueue<QPair<CloudEntry, QString>> dirsToList; // remote dir + relative path
+        QVector<PasteFile> files;
+        QStringList relDirs;      // relative dirs to create (parents first)
+        QStringList srcDirs;      // source dirs, BFS order (deleted in reverse)
+        Phase phase = List;
+        int index = 0;
+        int failures = 0;
+    };
+    std::unique_ptr<PasteJob> m_paste;
+    void putSelectionOnClipboard(bool cut);
+    void pasteInto(const QString &destDir);
+    void pumpPaste();
+    void finishPaste();
     QString tempDownloadPath(const QString &name) const;
 
     // Context-menu actions.

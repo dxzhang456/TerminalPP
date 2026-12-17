@@ -70,6 +70,9 @@ TransferPanel::TransferPanel(QWidget *parent) : QWidget(parent)
         if (auto *it = m_tree->currentItem())
             TransferManager::instance()->retry(idForItem(it));
     });
+    addIconLambda("Retry All Failed Uploads", []() {
+        TransferManager::instance()->retryAllFailedUploads();
+    });
     addIconLambda("Remove", [this]() {
         if (auto *it = m_tree->currentItem())
             TransferManager::instance()->remove(idForItem(it));
@@ -281,7 +284,13 @@ void TransferPanel::onContextMenu(const QPoint &pos)
     TransferItem *t = TransferManager::instance()->find(id);
     if (!t) return;
 
+    // Snapshot: nested menu event loops can reallocate the manager's vector.
+    TransferItem snapshot = *t;
+    t = &snapshot;
     QMenu menu(this);
+    menu.addAction(TRc("Retry All Failed Uploads"), this, []() {
+        TransferManager::instance()->retryAllFailedUploads();
+    });
     if (t->isActive())
         menu.addAction(TRc("Cancel"), this,
                        [id]() { TransferManager::instance()->cancel(id); });

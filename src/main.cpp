@@ -7,6 +7,10 @@
 #include <QLocalSocket>
 #include <QDir>
 #include <QFileInfo>
+#include <QMessageBox>
+#include <QMainWindow>
+#include <QStatusBar>
+#include <exception>
 #include "mainwindow.h"
 #include "core/i18n.h"
 #include "core/cliphistory.h"
@@ -26,6 +30,31 @@
 // its existing window (raising/activating the window), exactly as requested:
 // "这个应该在原来打开的terminapp中新增一个tab 在这个tab打开这个文件".
 // ---------------------------------------------------------------------------
+class SafeApplication : public QApplication {
+public:
+    using QApplication::QApplication;
+    bool notify(QObject *receiver, QEvent *event) override {
+        try {
+            return QApplication::notify(receiver, event);
+        } catch (const std::exception &e) {
+            report(QString::fromUtf8(e.what()));
+        } catch (...) {
+            report(QStringLiteral("Unexpected error while handling a UI action."));
+        }
+        return false;
+    }
+private:
+    void report(const QString &message) {
+        ErrorLogger::logError(QStringLiteral("UI action"), message);
+        QTimer::singleShot(0, this, [message]() {
+            for (auto *widget : QApplication::topLevelWidgets())
+                if (auto *window = qobject_cast<QMainWindow *>(widget))
+                    window->statusBar()->showMessage(message, 15000);
+            QMessageBox::warning(QApplication::activeWindow(),
+                                 QStringLiteral("Terminal++ Error"), message);
+        });
+    }
+};
 static const char *kServerName = "TerminalPP-singleton-ipc";
 
 // Convert command-line args into a list of absolute file paths (skip options).
@@ -71,7 +100,7 @@ int main(int argc, char *argv[])
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 #endif
 
-    QApplication app(argc, argv);
+    SafeApplication app(argc, argv);
 
     ErrorLogger::logError(QStringLiteral("Startup"),
                           QStringLiteral("Application started. Log file: %1")

@@ -4,6 +4,9 @@
 
 #include <QNetworkReply>
 #include <QSettings>
+#include <QFileInfo>
+#include <memory>
+#include <exception>
 
 static QString TRc(const char *s) { return I18n::instance()->tr(QString::fromUtf8(s)); }
 
@@ -222,12 +225,73 @@ void TransferManager::retry(int id)
     const QString remote = t.remotePath;
     const QString local  = t.localPath;
     remove(id);
+    if (dir == TransferItem::Upload) {
+        uploadTracked(local, remote, t.driveLabel, p);
+        return;
+    }
     if (dir == TransferItem::Download)
         p->download(remote, local);
     else if (dir == TransferItem::Upload)
         p->upload(local, remote);
     else if (dir == TransferItem::Delete)
         p->remove(remote);
+}
+
+int TransferManager::uploadTracked(const QString &local, const QString &remote,
+                                   const QString &label, CloudProvider *provider)
+{
+    const QFileInfo fi(local);
+    const int id = begin(TransferItem::Upload, label, fi.fileName(), remote,
+                         local, provider, fi.size());
+    if (!provider || !fi.isFile()) {
+        markFailed(id, QStringLiteral("Connection closed or local file unavailable: ") + local);
+        return id;
+    }
+    auto connections = std::make_shared<QVector<QMetaObject::Connection>>();
+    auto cleanup = [connections]() {
+        for (const auto &c : *connections) QObject::disconnect(c);
+        connections->clear();
+    };
+    connections->append(connect(provider, &CloudProvider::uploadProgress, this,
+        [this, id, local](const QString &lp, qint64 done, qint64 total) {
+            if (lp == local) updateProgress(id, done, total);
+        }));
+    connections->append(connect(provider, &CloudProvider::uploadFinished, this,
+        [this, id, local, remote, cleanup](const QString &lp, const QString &rp) {
+            if (lp != local || rp != remote) return;
+            markCompleted(id);
+            cleanup();
+        }));
+    connections->append(connect(provider, &CloudProvider::errorOccurred, this,
+        [this, id, cleanup](const QString &error) {
+            markFailed(id, error);
+            cleanup();
+        }));
+    connections->append(connect(provider, &QObject::destroyed, this,
+        [this, id, cleanup]() {
+            markFailed(id, QStringLiteral("Connection closed"));
+            cleanup();
+        }));
+    markRunning(id);
+    try {
+        provider->upload(local, remote);
+    } catch (const std::exception &e) {
+        markFailed(id, QString::fromUtf8(e.what()));
+        cleanup();
+    } catch (...) {
+        markFailed(id, QStringLiteral("Unexpected upload error"));
+        cleanup();
+    }
+    return id;
+}
+
+void TransferManager::retryAllFailedUploads()
+{
+    QVector<int> ids;
+    for (const auto &item : m_items)
+        if (item.direction == TransferItem::Upload && item.state == TransferItem::Failed)
+            ids.append(item.id);
+    for (int id : ids) retry(id);
 }
 
 void TransferManager::clearFinished()
