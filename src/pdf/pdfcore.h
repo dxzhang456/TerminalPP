@@ -201,6 +201,11 @@ public:
                      double w, double h, double opacity = 1.0,
                      double rotationDeg = 0.0);
 
+    // Reuse one small image XObject across a rotated grid. This is used for
+    // text watermarks so a page does not need a full-page raster image.
+    void stampTiledQImage(int pageIndex, const QImage &img, double w, double h,
+                          double opacity = 1.0, double rotationDeg = -45.0);
+
     // Append raw marking content (already a valid content-stream fragment in
     // page coordinate space) to a page — used by the annotation layer to bake
     // highlights / ink / shapes / text drawn in the viewer.

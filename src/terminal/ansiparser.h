@@ -16,8 +16,10 @@
 // squeezing it into one (which is what made Chinese text overlap).
 struct TermCell {
     QChar ch = QChar(' ');
-    QColor fg;
-    QColor bg;
+    // Store colors as packed RGBA values. QColor is comparatively large and
+    // a terminal can retain hundreds of thousands of cells in scrollback.
+    QRgb fg = 0;
+    QRgb bg = 0;
     bool bold = false;
     bool underline = false;
     bool italic = false;

@@ -151,35 +151,41 @@ void SmbShareProvider::upload(const QString &localPath, const QString &remoteDir
     if (!rel.endsWith('/')) rel += '/';
     rel += name;
     const QString full = absPath(rel);
+    QString partial = full + QStringLiteral(".terminalpp.part");
 
     m_cancel = false;   // fresh operation
-    QTimer::singleShot(0, this, [this, localPath, remoteDir, full]() {
+    QTimer::singleShot(0, this, [this, localPath, remoteDir, full, partial]() mutable {
         QFile src(localPath);
         if (!src.open(QIODevice::ReadOnly)) {
             emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
             return;
         }
-        // Ensure remote file is cleanly overwritten if it already exists
-        if (QFile::exists(full)) {
-            QFile::remove(full);
+        const qint64 total = src.size();
+        qint64 done = QFileInfo(partial).exists() ? QFileInfo(partial).size() : 0;
+        if (done < 0 || done > total || !src.seek(done)) {
+            // Preserve an invalid or foreign sidecar rather than deleting it.
+            partial += QStringLiteral(".%1").arg(QDateTime::currentMSecsSinceEpoch());
+            done = 0;
+            if (!src.seek(0)) {
+                emit errorOccurred(tr("Cannot seek local file: %1").arg(localPath));
+                return;
+            }
         }
-        QFile dst(full);
-        if (!dst.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            emit errorOccurred(tr("Cannot write to shared folder: %1").arg(full));
+        QFile dst(partial);
+        if (!dst.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            emit errorOccurred(tr("Cannot write to shared folder: %1").arg(partial));
             src.close();
             return;
         }
-        const qint64 total = src.size();
-        qint64 done = 0;
-        const qint64 chunk = 1 << 20;
+        const qint64 chunk = 256 * 1024;
+        emit uploadProgress(localPath, done, total);
         while (!src.atEnd()) {
             QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
             if (m_cancel) {                // user canceled -> stop immediately
                 src.close();
                 dst.close();
-                dst.remove();              // drop the partial remote file
                 m_cancel = false;          // reset for the next transfer
-                return;
+                return;                    // keep sidecar for a later retry
             }
             QByteArray buf = src.read(chunk);
             dst.write(buf);
@@ -188,6 +194,19 @@ void SmbShareProvider::upload(const QString &localPath, const QString &remoteDir
         }
         src.close();
         dst.close();
+#ifdef _WIN32
+        if (!MoveFileExW(reinterpret_cast<LPCWSTR>(partial.utf16()),
+                         reinterpret_cast<LPCWSTR>(full.utf16()),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            emit errorOccurred(tr("Upload completed but could not finalize remote file: %1").arg(full));
+            return;
+        }
+#else
+        if (QFile::exists(full) || !QFile::rename(partial, full)) {
+            emit errorOccurred(tr("Upload completed but could not finalize remote file: %1").arg(full));
+            return;
+        }
+#endif
         emit uploadFinished(localPath, remoteDir);
     });
 }

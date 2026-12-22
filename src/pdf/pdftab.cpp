@@ -2674,14 +2674,19 @@ void PdfTab::addTextWatermark()
     const int total = m_doc.pageCount();
     for (int i = 0; i < total; ++i) {
         const PdfPageInfo pi = m_doc.pageInfo(i);
-        // Font size left at a page-proportional default inside the renderer
-        // (≈ page width / 16, matching the image editor). The whole page is
-        // tiled with the rotated text, then stamped 1:1 over the page.
-        QImage wm = renderWatermarkToImage(text, pi.width, pi.height,
-                                           0.0 /*auto size*/,
-                                           QColor(150, 150, 150), 0.25, angle);
-        if (wm.isNull()) continue;
-        m_doc.stampQImage(i, wm, 0, 0, pi.width, pi.height, 1.0, 0.0);
+        // A single compact text bitmap is reused across the whole page. The
+        // former implementation generated a full-page ARGB image for every
+        // page, which caused a large memory spike on long PDFs.
+        const double pt = qMax(18.0, pi.width / 16.0);
+        QFont font = pickCJKFont(pt, true);
+        QImage tile = renderTextToImage(text, font, QColor(150, 150, 150, 64),
+                                        0.0, Qt::AlignLeft | Qt::AlignVCenter);
+        if (tile.isNull()) continue;
+        // renderTextToImage uses 2.5x supersampling; convert its pixel size
+        // back to PDF points while retaining the sharper embedded glyphs.
+        m_doc.stampTiledQImage(i, tile,
+                                tile.width() / 2.5, tile.height() / 2.5,
+                                1.0, angle);
     }
     refreshAfterEdit();
     markModified(true);

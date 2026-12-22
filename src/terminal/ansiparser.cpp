@@ -419,20 +419,20 @@ void AnsiParser::setGraphicsRendition(const QList<int> &params)
         } else if (p == 27) {
             m_currentAttr.reverse = false;
         } else if (p >= 30 && p <= 37) {
-            m_currentAttr.fg = xterm256(p - 30);
+            m_currentAttr.fg = xterm256(p - 30).rgba();
             m_currentAttr.hasFg = true;
         } else if (p == 39) {
             m_currentAttr.hasFg = false;
         } else if (p >= 40 && p <= 47) {
-            m_currentAttr.bg = xterm256(p - 40);
+            m_currentAttr.bg = xterm256(p - 40).rgba();
             m_currentAttr.hasBg = true;
         } else if (p == 49) {
             m_currentAttr.hasBg = false;
         } else if (p >= 90 && p <= 97) {
-            m_currentAttr.fg = xterm256(p - 90 + 8);
+            m_currentAttr.fg = xterm256(p - 90 + 8).rgba();
             m_currentAttr.hasFg = true;
         } else if (p >= 100 && p <= 107) {
-            m_currentAttr.bg = xterm256(p - 100 + 8);
+            m_currentAttr.bg = xterm256(p - 100 + 8).rgba();
             m_currentAttr.hasBg = true;
         } else if (p == 38 || p == 48) {
             // Extended color: 38;5;n (256) or 38;2;r;g;b (truecolor)
@@ -440,16 +440,16 @@ void AnsiParser::setGraphicsRendition(const QList<int> &params)
             if (i + 1 < params.size() && params[i + 1] == 5) {
                 int idx = (i + 2 < params.size()) ? params[i + 2] : 0;
                 QColor c = xterm256(idx);
-                if (fg) { m_currentAttr.fg = c; m_currentAttr.hasFg = true; }
-                else    { m_currentAttr.bg = c; m_currentAttr.hasBg = true; }
+                if (fg) { m_currentAttr.fg = c.rgba(); m_currentAttr.hasFg = true; }
+                else    { m_currentAttr.bg = c.rgba(); m_currentAttr.hasBg = true; }
                 i += 2;
             } else if (i + 1 < params.size() && params[i + 1] == 2) {
                 int r = (i + 2 < params.size()) ? params[i + 2] : 0;
                 int g = (i + 3 < params.size()) ? params[i + 3] : 0;
                 int b = (i + 4 < params.size()) ? params[i + 4] : 0;
                 QColor c(r, g, b);
-                if (fg) { m_currentAttr.fg = c; m_currentAttr.hasFg = true; }
-                else    { m_currentAttr.bg = c; m_currentAttr.hasBg = true; }
+                if (fg) { m_currentAttr.fg = c.rgba(); m_currentAttr.hasFg = true; }
+                else    { m_currentAttr.bg = c.rgba(); m_currentAttr.hasBg = true; }
                 i += 4;
             }
         }

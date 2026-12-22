@@ -766,6 +766,11 @@ void I18n::loadTable()
     add("A folder download is already in progress.","已有文件夹下载正在进行中。","已有資料夾下載正在進行中。","Ya hay una descarga de carpeta en curso.","Un téléchargement de dossier est déjà en cours.","Ein Ordner-Download läuft bereits.","Скачивание папки уже выполняется.","フォルダのダウンロードが既に進行中です。","폴더 다운로드가 이미 진행 중입니다.");
     add("Cancel",            "取消",      "取消",      "Cancelar",     "Annuler",       "Abbrechen",     "Отмена",          "キャンセル",    "취소");
     add("Retry",             "重试",      "重試",      "Reintentar",   "Réessayer",     "Wiederholen",   "Повторить",       "再試行",        "다시 시도");
+    add("Retry All Failed Uploads",
+        "重试所有失败的上传", "重試所有失敗的上傳", "Reintentar todas las cargas fallidas",
+        "Réessayer tous les téléversements échoués", "Alle fehlgeschlagenen Uploads wiederholen",
+        "Повторить все неудачные загрузки", "失敗したすべてのアップロードを再試行",
+        "실패한 모든 업로드 다시 시도");
     add("Remove",            "移除",      "移除",      "Quitar",       "Retirer",       "Entfernen",     "Убрать",          "削除",          "제거");
     add("Clear Finished",    "清除已完成","清除已完成","Borrar completados","Effacer les terminés","Abgeschlossene löschen","Очистить завершённые","完了分をクリア","완료 항목 지우기");
     add("Max Tasks:",        "最大任务数：","最大任務數：","Tareas máx.:","Tâches max :","Max. Aufgaben:","Макс. задач:","最大タスク数:","최대 작업 수:");

@@ -87,7 +87,26 @@ int TransferManager::begin(TransferItem::Direction dir, const QString &driveLabe
     t.lastTick   = t.started;
     m_items.push_back(t);
     emit itemAdded(t.id);
+    pruneFinishedHistory();
     return t.id;
+}
+
+void TransferManager::pruneFinishedHistory()
+{
+    int finished = 0;
+    for (const TransferItem &item : m_items)
+        if (!item.isActive()) ++finished;
+    while (finished > kMaxFinishedHistory) {
+        int oldest = -1;
+        for (int i = 0; i < m_items.size(); ++i) {
+            if (!m_items[i].isActive()) { oldest = i; break; }
+        }
+        if (oldest < 0) break;
+        const int id = m_items[oldest].id;
+        m_items.remove(oldest);
+        --finished;
+        emit itemRemoved(id);
+    }
 }
 
 void TransferManager::markRunning(int id)

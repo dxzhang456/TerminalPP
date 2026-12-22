@@ -152,21 +152,33 @@ public slots:
 
         sendCmd("TYPE I");
         readReply();
-        // Delete remote file first if it exists, to ensure a clean overwrite across all FTP server implementations
-        sendCmd("DELE " + rel);
-        readReply(); // Ignore reply (e.g. 550 if file doesn't exist)
+        const qint64 total = src.size();
+        QString partial = rel + QStringLiteral(".terminalpp.part");
+        qint64 done = 0;
+        // SIZE + APPE is widely supported by FTP servers and lets a retry keep
+        // the already uploaded sidecar. A mismatched sidecar is never deleted:
+        // a new name is used so another client cannot lose data.
+        sendCmd("SIZE " + partial);
+        const QString sizeReply = readReply();
+        if (sizeReply.startsWith("213")) {
+            bool ok = false;
+            const qint64 remoteBytes = sizeReply.mid(3).trimmed().toLongLong(&ok);
+            if (ok && remoteBytes >= 0 && remoteBytes <= total && src.seek(remoteBytes))
+                done = remoteBytes;
+            else
+                partial += QStringLiteral(".%1").arg(QDateTime::currentMSecsSinceEpoch());
+        }
 
         QTcpSocket *data = openPassiveData();
         if (!data) { emit error(tr("Cannot open FTP data connection.")); src.close(); return; }
-        sendCmd("STOR " + rel);
+        sendCmd((done > 0 ? "APPE " : "STOR ") + partial);
         const QString firstLine = readReply();
         if (!firstLine.startsWith("150") && !firstLine.startsWith("125")) {
             data->close(); delete data; src.close();
-            emit error(tr("FTP STOR failed: %1").arg(firstLine));
+            emit error(tr("FTP upload failed: %1").arg(firstLine));
             return;
         }
-        const qint64 total = src.size();
-        qint64 done = 0;
+        emit uploadProgress(localPath, done, total);
         while (!src.atEnd()) {
             if (m_cancel.load()) {          // user canceled -> stop immediately
                 src.close();
@@ -174,15 +186,35 @@ public slots:
                 return;
             }
             QByteArray chunk = src.read(65536);
-            data->write(chunk);
-            data->waitForBytesWritten(5000);
+            if (data->write(chunk) != chunk.size() || !data->waitForBytesWritten(5000)) {
+                src.close();
+                data->abort(); delete data;
+                emit error(tr("Write error while uploading to: %1").arg(partial));
+                return;
+            }
             done += chunk.size();
             emit uploadProgress(localPath, done, total);
         }
         src.close();
         data->close();
         delete data;
-        readReply(); // 226 Transfer complete
+        const QString complete = readReply(); // 226 Transfer complete
+        if (!complete.startsWith("226") && !complete.startsWith("250")) {
+            emit error(tr("FTP upload did not complete: %1").arg(complete));
+            return;
+        }
+        sendCmd("RNFR " + partial);
+        const QString renameFrom = readReply();
+        if (!renameFrom.startsWith("350")) {
+            emit error(tr("FTP upload completed but could not finalize remote file: %1").arg(renameFrom));
+            return;
+        }
+        sendCmd("RNTO " + rel);
+        const QString renameTo = readReply();
+        if (!renameTo.startsWith("250")) {
+            emit error(tr("FTP upload completed but could not finalize remote file: %1").arg(renameTo));
+            return;
+        }
         emit uploadFinished(localPath, remoteDir);
     }
 

@@ -152,8 +152,8 @@ void TerminalWidget::paintEvent(QPaintEvent *)
             const TermCell &cell = row[col];
             int x = col * m_charWidth;
 
-            QColor fg = cell.hasFg ? cell.fg : m_defaultFg;
-            QColor bg = cell.hasBg ? cell.bg : m_defaultBg;
+            QColor fg = cell.hasFg ? QColor::fromRgba(cell.fg) : m_defaultFg;
+            QColor bg = cell.hasBg ? QColor::fromRgba(cell.bg) : m_defaultBg;
             if (cell.reverse)
                 std::swap(fg, bg);
 

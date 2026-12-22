@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
+#include <QHttpMultiPart>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -343,36 +344,39 @@ void GoogleDriveProvider::upload(const QString &localPath, const QString &remote
     // Drive multipart upload: a JSON metadata part + the file bytes. The parent
     // folder id comes in via remoteDir (Drive addresses folders by id).
     const QString name = QFileInfo(localPath).fileName();
-    QFile f(localPath);
-    if (!f.open(QIODevice::ReadOnly)) {
+    auto *file = new QFile(localPath);
+    if (!file->open(QIODevice::ReadOnly)) {
         emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
+        delete file;
         return;
     }
-    const QByteArray data = f.readAll();
-    f.close();
-
-    const QByteArray boundary = "----TerminalPPBoundary7MA4YWxkTrZu0gW";
     QJsonObject meta;
     meta["name"] = name;
     if (!remoteDir.isEmpty() && remoteDir != "root")
         meta["parents"] = QJsonArray{ remoteDir };
 
-    QByteArray body;
-    body += "--" + boundary + "\r\n";
-    body += "Content-Type: application/json; charset=UTF-8\r\n\r\n";
-    body += QJsonDocument(meta).toJson(QJsonDocument::Compact) + "\r\n";
-    body += "--" + boundary + "\r\n";
-    body += "Content-Type: application/octet-stream\r\n\r\n";
-    body += data + "\r\n";
-    body += "--" + boundary + "--\r\n";
+    auto *body = new QHttpMultiPart(QHttpMultiPart::RelatedType);
+    QHttpPart metadata;
+    metadata.setHeader(QNetworkRequest::ContentTypeHeader,
+                       QVariant("application/json; charset=UTF-8"));
+    metadata.setBody(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+    body->append(metadata);
+    QHttpPart media;
+    media.setHeader(QNetworkRequest::ContentTypeHeader,
+                    QVariant("application/octet-stream"));
+    media.setBodyDevice(file);
+    file->setParent(body);
+    body->append(media);
 
     QNetworkRequest req(QUrl("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"));
     req.setRawHeader("Authorization", ("Bearer " + m_token).toUtf8());
-    req.setRawHeader("Content-Type", "multipart/related; boundary=" + boundary);
     QNetworkReply *reply = m_net->post(req, body);
+    body->setParent(reply);
+    trackReply(reply);
     connect(reply, &QNetworkReply::uploadProgress, this,
             [this, localPath](qint64 s, qint64 t) { emit uploadProgress(localPath, s, t); });
     connect(reply, &QNetworkReply::finished, this, [this, reply, localPath, remoteDir]() {
+        untrackReply(reply);
         if (reply->error() != QNetworkReply::NoError) emit errorOccurred(reply->errorString());
         else emit uploadFinished(localPath, remoteDir);
         reply->deleteLater();
@@ -815,10 +819,16 @@ void BaiduPanProvider::upload(const QString &localPath, const QString &remoteDir
         emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
         return;
     }
-    const QByteArray data = f.readAll();
-    f.close();
-    const qint64 size = data.size();
-    const QByteArray md5 = QCryptographicHash::hash(data, QCryptographicHash::Md5).toHex();
+    const qint64 size = f.size();
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    QByteArray hashChunk;
+    while (!(hashChunk = f.read(256 * 1024)).isEmpty())
+        hash.addData(hashChunk);
+    if (f.error() != QFile::NoError) {
+        emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
+        return;
+    }
+    const QByteArray md5 = hash.result().toHex();
 
     // ---- step 1: precreate ----
     QUrl pre("https://pan.baidu.com/rest/2.0/xpan/file");
@@ -836,7 +846,7 @@ void BaiduPanProvider::upload(const QString &localPath, const QString &remoteDir
     preReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
     QNetworkReply *preReply = m_net->post(preReq, preForm.toString(QUrl::FullyEncoded).toUtf8());
     connect(preReply, &QNetworkReply::finished, this,
-            [this, preReply, data, md5, remotePath, localPath, remoteDir, size]() {
+            [this, preReply, md5, remotePath, localPath, remoteDir, size]() {
         if (preReply->error() != QNetworkReply::NoError) {
             emit errorOccurred(preReply->errorString());
             preReply->deleteLater();
@@ -879,22 +889,30 @@ void BaiduPanProvider::upload(const QString &localPath, const QString &remoteDir
         sq.addQueryItem("partseq", "0");
         sf.setQuery(sq);
 
-        const QByteArray boundary = "----TerminalPPBaiduBlock";
-        QByteArray body;
-        body += "--" + boundary + "\r\n";
-        body += "Content-Disposition: form-data; name=\"file\"; filename=\"file\"\r\n";
-        body += "Content-Type: application/octet-stream\r\n\r\n";
-        body += data + "\r\n";
-        body += "--" + boundary + "--\r\n";
-
         QNetworkRequest sfReq(sf);
         sfReq.setRawHeader("User-Agent", "pan.baidu.com");
-        sfReq.setRawHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
+        auto *body = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        auto *uploadFile = new QFile(localPath, body);
+        if (!uploadFile->open(QIODevice::ReadOnly)) {
+            delete body;
+            emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
+            return;
+        }
+        QHttpPart filePart;
+        filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QVariant("form-data; name=\"file\"; filename=\"file\""));
+        filePart.setHeader(QNetworkRequest::ContentTypeHeader,
+                           QVariant("application/octet-stream"));
+        filePart.setBodyDevice(uploadFile);
+        body->append(filePart);
         QNetworkReply *sfReply = m_net->post(sfReq, body);
+        body->setParent(sfReply);
+        trackReply(sfReply);
         connect(sfReply, &QNetworkReply::uploadProgress, this,
                 [this, localPath](qint64 s, qint64 t) { emit uploadProgress(localPath, s, t); });
         connect(sfReply, &QNetworkReply::finished, this,
                 [this, sfReply, md5, remotePath, localPath, remoteDir, uploadid, size]() {
+            untrackReply(sfReply);
             if (sfReply->error() != QNetworkReply::NoError) {
                 emit errorOccurred(sfReply->errorString());
                 sfReply->deleteLater();

@@ -105,10 +105,12 @@ signals:
 private:
     explicit TransferManager(QObject *parent = nullptr);
     int indexOf(int id) const;
+    void pruneFinishedHistory();
 
     QVector<TransferItem> m_items;
     int m_nextId = 1;
     int m_maxTasks = 10;
+    static constexpr int kMaxFinishedHistory = 500;
 };
 
 #endif // TRANSFERMANAGER_H

@@ -142,21 +142,44 @@ public slots:
         if (!rel.endsWith('/')) rel += '/';
         rel += name;
 
-        // If remote file exists, unlink first to guarantee a clean overwrite across all SFTP server permissions
-        libssh2_sftp_unlink(m_sftp, rel.toUtf8().constData());
+        // Keep an incomplete upload in a deterministic sidecar file. Retrying
+        // resumes that file and only replaces the requested destination after
+        // every byte is safely present, so an interrupted upload never destroys
+        // the existing remote file.
+        QString partial = rel + QStringLiteral(".terminalpp.part");
+        QByteArray partialUtf8 = partial.toUtf8();
+        LIBSSH2_SFTP_ATTRIBUTES partialAttrs;
+        qint64 done = 0;
+        const qint64 total = src.size();
+        if (libssh2_sftp_stat(m_sftp, partialUtf8.constData(), &partialAttrs) == 0 &&
+            (partialAttrs.flags & LIBSSH2_SFTP_ATTR_SIZE)) {
+            const qint64 remoteBytes = qint64(partialAttrs.filesize);
+            if (remoteBytes >= 0 && remoteBytes <= total) {
+                done = remoteBytes;
+                if (!src.seek(done)) {
+                    emit error(tr("Cannot seek local file: %1").arg(localPath));
+                    return;
+                }
+            } else {
+                // Do not delete an unknown sidecar: another client could own
+                // it. Start a fresh, uniquely named resumable upload instead.
+                partial += QStringLiteral(".%1").arg(QDateTime::currentMSecsSinceEpoch());
+                partialUtf8 = partial.toUtf8();
+            }
+        }
 
         LIBSSH2_SFTP_HANDLE *fh = libssh2_sftp_open(
-            m_sftp, rel.toUtf8().constData(),
-            LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC,
+            m_sftp, partialUtf8.constData(),
+            LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT,
             LIBSSH2_SFTP_S_IRUSR | LIBSSH2_SFTP_S_IWUSR |
             LIBSSH2_SFTP_S_IRGRP | LIBSSH2_SFTP_S_IROTH);
         if (!fh) {
-            emit error(tr("Cannot create remote file: %1").arg(rel));
+            emit error(tr("Cannot create remote file: %1").arg(partial));
             src.close();
             return;
         }
-        const qint64 total = src.size();
-        qint64 done = 0;
+        libssh2_sftp_seek64(fh, done);
+        emit uploadProgress(localPath, done, total);
         while (!src.atEnd()) {
             if (m_cancel.load()) {        // user canceled -> stop immediately
                 libssh2_sftp_close(fh);
@@ -180,6 +203,15 @@ public slots:
         }
         src.close();
         libssh2_sftp_close(fh);
+        const QByteArray finalUtf8 = rel.toUtf8();
+        if (libssh2_sftp_rename_ex(m_sftp, partialUtf8.constData(), partialUtf8.size(),
+                                   finalUtf8.constData(), finalUtf8.size(),
+                                   LIBSSH2_SFTP_RENAME_OVERWRITE |
+                                   LIBSSH2_SFTP_RENAME_ATOMIC |
+                                   LIBSSH2_SFTP_RENAME_NATIVE) != 0) {
+            emit error(tr("Upload completed but could not finalize remote file: %1").arg(rel));
+            return;
+        }
         emit uploadFinished(localPath, remoteDir);
     }
 

@@ -4,6 +4,10 @@
 #include <QClipboard>
 #include <QSettings>
 
+namespace {
+constexpr int kMaxClipboardEntryChars = 1024 * 1024;
+}
+
 ClipHistory *ClipHistory::instance()
 {
     static ClipHistory inst;
@@ -52,7 +56,10 @@ void ClipHistory::onClipboardChanged()
     if (!cb)
         return;
     const QString text = cb->text();
-    if (text.isEmpty())
+    // Clipboard history is meant for snippets. Persisting multi-megabyte text
+    // blobs can otherwise make both memory use and every settings write grow
+    // without bound.
+    if (text.isEmpty() || text.size() > kMaxClipboardEntryChars)
         return;
 
     // Move-to-front semantics: remove any existing duplicate, prepend newest.

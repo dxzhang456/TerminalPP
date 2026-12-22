@@ -1988,6 +1988,62 @@ void PdfDocument::stampQImage(int pageIndex, const QImage &src,
     appendPageContent(pageIndex, frag, extra);
 }
 
+void PdfDocument::stampTiledQImage(int pageIndex, const QImage &src,
+                                   double w, double h, double opacity,
+                                   double rotationDeg)
+{
+    if (pageIndex < 0 || pageIndex >= m_pages.size() || src.isNull() ||
+        w <= 0.0 || h <= 0.0)
+        return;
+
+    static int s_tileSeq = 0;
+    const int seq = ++s_tileSeq;
+    const QByteArray imgName = "Imt" + QByteArray::number(seq);
+    const QByteArray gsName  = "GSt" + QByteArray::number(seq);
+    int alphaNum = 0;
+    const int imgNum = writeImageXObject(this, m_objects, src, &alphaNum,
+        [this](const PdfObject &o) { return addObject(o); },
+        [](const QByteArray &in) { return zlibDeflate(in); });
+
+    PdfObject gs = PdfObject::makeDict();
+    gs.dict["Type"] = PdfObject::makeName("ExtGState");
+    gs.dict["ca"] = PdfObject::makeReal(opacity);
+    gs.dict["CA"] = PdfObject::makeReal(opacity);
+    const int gsNum = addObject(gs);
+
+    const PdfPageInfo pi = m_pages[pageIndex];
+    const double rad = rotationDeg * M_PI / 180.0;
+    const double c = std::cos(rad), s = std::sin(rad);
+    const double cx = pi.width / 2.0, cy = pi.height / 2.0;
+    const double stepX = qMax(w * 1.45, 24.0);
+    const double stepY = qMax(h * 2.4, 24.0);
+    const double span = std::hypot(pi.width, pi.height) * 1.15;
+    auto num = [](double v) { return QByteArray::number(v, 'f', 3); };
+
+    QByteArray frag;
+    for (double y = -span; y <= span; y += stepY) {
+        for (double x = -span; x <= span; x += stepX) {
+            // M(center) * R * M(tile position) * S(tile dimensions) *
+            // M(-0.5,-0.5): each text tile is centered on its grid point.
+            frag += "q\n/" + gsName + " gs\n";
+            frag += "1 0 0 1 " + num(cx) + " " + num(cy) + " cm\n";
+            frag += num(c) + " " + num(s) + " " + num(-s) + " " + num(c) + " 0 0 cm\n";
+            frag += "1 0 0 1 " + num(x) + " " + num(y) + " cm\n";
+            frag += num(w) + " 0 0 " + num(h) + " " + num(-w / 2.0) + " "
+                    + num(-h / 2.0) + " cm\n/" + imgName + " Do\nQ\n";
+        }
+    }
+
+    QMap<QByteArray, PdfObject> extra;
+    PdfObject xo = PdfObject::makeDict();
+    xo.dict[imgName] = PdfObject::makeRef(imgNum);
+    extra["XObject"] = xo;
+    PdfObject gsd = PdfObject::makeDict();
+    gsd.dict[gsName] = PdfObject::makeRef(gsNum);
+    extra["ExtGState"] = gsd;
+    appendPageContent(pageIndex, frag, extra);
+}
+
 void PdfDocument::stampImageInternalForAll(const QByteArray &imageData,
                                            const QByteArray &fmt, int pageIndex,
                                            double scale, double opacity, bool centered)

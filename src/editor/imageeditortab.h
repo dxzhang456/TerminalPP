@@ -127,6 +127,8 @@ private:
     QImage currentBaseImage() const;       // image without live preview
     void refreshCanvas();
     void updateTitleState();
+    void trimHistory();
+    static qint64 historyBytes(const QVector<QImage> &history);
 
     // Pixel operations (operate on and return a new QImage).
     static QImage adjustImage(const QImage &src, int brightness, int contrast,
@@ -143,6 +145,9 @@ private:
     // Undo / redo stacks of full image snapshots.
     QVector<QImage> m_undo;
     QVector<QImage> m_redo;
+    // Keep image editing responsive without allowing a few large images to
+    // retain gigabytes of full-resolution undo snapshots.
+    static constexpr qint64 kHistoryByteBudget = 256LL * 1024 * 1024;
 
     // Live-adjustment slider state (applied non-destructively until committed).
     QSlider *m_brightness = nullptr;

@@ -231,7 +231,6 @@ CloudBrowserTab::CloudBrowserTab(CloudProvider *provider, const QString &title,
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     m_tree->header()->setSectionResizeMode(ColName, QHeaderView::Stretch);
     connect(m_tree, &QTreeWidget::itemActivated, this, &CloudBrowserTab::onItemActivated);
-    connect(m_tree, &QTreeWidget::itemDoubleClicked, this, &CloudBrowserTab::onItemActivated);
     connect(m_tree, &QTreeWidget::customContextMenuRequested,
             this, &CloudBrowserTab::onContextMenu);
     outer->addWidget(m_tree, 1);

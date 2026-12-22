@@ -774,8 +774,33 @@ void ImageEditorTab::updateTitleState()
 void ImageEditorTab::pushUndo()
 {
     m_undo.push_back(m_canvas->image());
-    if (m_undo.size() > 40) m_undo.removeFirst();   // cap memory
     m_redo.clear();
+    trimHistory();
+}
+
+qint64 ImageEditorTab::historyBytes(const QVector<QImage> &history)
+{
+    qint64 bytes = 0;
+    for (const QImage &image : history)
+        bytes += image.sizeInBytes();
+    return bytes;
+}
+
+void ImageEditorTab::trimHistory()
+{
+    // QImage is implicitly shared, but every subsequent destructive edit
+    // detaches it. Count retained image buffers conservatively so very large
+    // images cannot make the undo stack grow without bound. Recent steps are
+    // retained first; normal-sized images still keep the previous 40-step cap.
+    while (m_undo.size() > 40 ||
+           historyBytes(m_undo) + historyBytes(m_redo) > kHistoryByteBudget) {
+        if (!m_undo.isEmpty())
+            m_undo.removeFirst();
+        else if (!m_redo.isEmpty())
+            m_redo.removeFirst();
+        else
+            break;
+    }
 }
 
 void ImageEditorTab::undo()
@@ -784,6 +809,7 @@ void ImageEditorTab::undo()
     m_redo.push_back(m_canvas->image());
     QImage img = m_undo.takeLast();
     m_canvas->setImage(img);
+    trimHistory();
     m_modified = true;
     updateTitleState();
     refreshCanvas();
@@ -795,6 +821,7 @@ void ImageEditorTab::redo()
     m_undo.push_back(m_canvas->image());
     QImage img = m_redo.takeLast();
     m_canvas->setImage(img);
+    trimHistory();
     m_modified = true;
     updateTitleState();
     refreshCanvas();
