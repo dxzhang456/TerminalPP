@@ -339,6 +339,7 @@ void MainWindow::createMenus()
     // ---------- Language (syntax) ----------
     m_langSyntaxMenu = menuBar()->addMenu(TR("&Language"));
     m_langGroup = new QActionGroup(this);
+    m_langGroup->setExclusive(true);
     struct LangItem { const char *name; int id; };
     const LangItem langs[] = {
         {"Plain Text", SyntaxHighlighter::PlainText},
@@ -1783,20 +1784,19 @@ void MainWindow::syncEncodingMenu()
     // "UTF-16LE"/"UTF-16BE"; the local codepage reports its concrete name
     // (e.g. GB18030) or "System". Anything we cannot map leaves the menu
     // unchecked rather than ticking a wrong entry.
+    // Clear first with exclusivity relaxed, then check at most one matching
+    // action. This avoids stale checkmarks after a tab/type switch.
+    m_encGroup->setExclusive(false);
     for (QAction *a : actions) {
-        a->blockSignals(true);          // never re-trigger setEncoding()
-        a->setChecked(a == match);
+        a->blockSignals(true);
+        a->setChecked(false);
         a->blockSignals(false);
     }
-    if (!match) {
-        // QActionGroup is exclusive; allow "nothing checked" for a moment.
-        m_encGroup->setExclusive(false);
-        for (QAction *a : actions) {
-            a->blockSignals(true);
-            a->setChecked(false);
-            a->blockSignals(false);
-        }
-        m_encGroup->setExclusive(true);
+    m_encGroup->setExclusive(true);
+    if (match) {
+        match->blockSignals(true);
+        match->setChecked(true);
+        match->blockSignals(false);
     }
 }
 
@@ -1809,22 +1809,25 @@ void MainWindow::syncLanguageMenu()
         return;
     EditorTab *t = currentEditorTab();
     const int current = t ? static_cast<int>(t->highlighter()->language()) : -1;
+    if (m_langSyntaxMenu)
+        m_langSyntaxMenu->setEnabled(t != nullptr);
     const QList<QAction *> actions = m_langGroup->actions();
+    QAction *match = nullptr;
     for (QAction *a : actions) {
-        const bool match = (a->data().toInt() == current);
-        a->blockSignals(true);   // avoid re-triggering setLanguage()
-        a->setChecked(match);
+        if (a->data().toInt() == current)
+            match = a;
+    }
+    m_langGroup->setExclusive(false);
+    for (QAction *a : actions) {
+        a->blockSignals(true);
+        a->setChecked(false);
         a->blockSignals(false);
     }
-    // When no editor tab is active, clear any checkmark.
-    if (current < 0 && m_langGroup->checkedAction()) {
-        QAction *checked = m_langGroup->checkedAction();
-        checked->blockSignals(true);
-        // QActionGroup is exclusive; temporarily allow unchecking all.
-        m_langGroup->setExclusive(false);
-        checked->setChecked(false);
-        m_langGroup->setExclusive(true);
-        checked->blockSignals(false);
+    m_langGroup->setExclusive(true);
+    if (match) {
+        match->blockSignals(true);
+        match->setChecked(true);
+        match->blockSignals(false);
     }
 }
 
@@ -2916,6 +2919,7 @@ void MainWindow::updateStatusBar()
         m_langLabel->setText(TR("Terminal"));
         m_encLabel->setText("");
         m_eolLabel->setText("");
+        syncLanguageMenu();
         syncEncodingMenu();
         return;
     }
