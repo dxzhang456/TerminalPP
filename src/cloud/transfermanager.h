@@ -110,7 +110,7 @@ private:
     QVector<TransferItem> m_items;
     int m_nextId = 1;
     int m_maxTasks = 10;
-    static constexpr int kMaxFinishedHistory = 500;
+    static constexpr int kMaxFinishedHistory = 2000;
 };
 
 #endif // TRANSFERMANAGER_H
