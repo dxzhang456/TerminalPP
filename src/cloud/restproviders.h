@@ -142,6 +142,7 @@ private:
     // against infinite recursion when the file genuinely does not exist.
     void resolveDlink(const QString &remotePath,
                       std::function<void(const QString &)> onDlink,
+                      std::function<void(const QString &)> onError,
                       int retriesLeft = 2);
     // Ask Baidu for a single file's metadata by path and cache its fs_id, then
     // invoke `done(ok)`. Used to recover the fs_id of a freshly uploaded file

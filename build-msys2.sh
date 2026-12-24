@@ -167,17 +167,17 @@ for h in $HEADERS; do
     fi
 done
 
-# Some .cpp files declare inline Q_OBJECT classes and #include their own
-# generated moc at the bottom (e.g. imageeditortab.cpp -> imageeditortab.moc).
-# For those the generated file is named "<basename>.moc" and lives inside
-# the .cpp's own directory, not under $OUT/moc. We auto-detect every such
-# .cpp by grepping for `#include "<base>.moc"` rather than maintaining a
-# hand-written list that keeps getting out-of-sync with the codebase.
-INLINE_MOC_CPPS=$(grep -rln '#include ".*\.moc"' "$SRC" 2>/dev/null || true)
+# Some .cpp files declare inline Q_OBJECT classes and include their own moc.
+# Quoted includes use the source directory as before. Angle includes use the
+# build include path so a stale generated source-tree file cannot shadow them.
+INLINE_MOC_CPPS=$(grep -rlnE '^[[:space:]]*#[[:space:]]*include[[:space:]]+["<][^">]+\.moc[">]' "$SRC" 2>/dev/null || true)
 for cpp in $INLINE_MOC_CPPS; do
     base="$(basename "$cpp" .cpp)"
     dir="$(dirname "$cpp")"
     mocout="$dir/$base.moc"
+    if grep -Eq "^[[:space:]]*#[[:space:]]*include[[:space:]]+<$base\.moc>" "$cpp"; then
+        mocout="$OUT/moc/$base.moc"
+    fi
     if newer_than "$cpp" "$mocout"; then
         "$MOC" $MOCFLAGS $INCS "$cpp" -o "$mocout" -I"$SRC" -I"$dir"
     fi

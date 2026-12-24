@@ -10,6 +10,8 @@
 #include <QClipboard>
 #include <QScrollBar>
 #include <QAbstractTextDocumentLayout>
+#include <QMap>
+#include <QTextLayout>
 #include <QtGlobal>
 
 CodeEditor::CodeEditor(QWidget *parent)
@@ -54,6 +56,21 @@ void CodeEditor::setShowLineNumbers(bool show)
     m_showLineNumbers = show;
     m_lineNumberArea->setVisible(show);
     updateLineNumberAreaWidth(0);
+}
+
+void CodeEditor::setShowInvisibleCharacters(bool show)
+{
+    if (m_showInvisibleCharacters == show)
+        return;
+    m_showInvisibleCharacters = show;
+
+    QTextOption option = document()->defaultTextOption();
+    auto flags = option.flags();
+    flags.setFlag(QTextOption::ShowTabsAndSpaces, show);
+    flags.setFlag(QTextOption::ShowLineAndParagraphSeparators, show);
+    option.setFlags(flags);
+    document()->setDefaultTextOption(option);
+    viewport()->update();
 }
 
 void CodeEditor::setTabWidthChars(int chars)
@@ -610,14 +627,131 @@ void CodeEditor::mouseReleaseEvent(QMouseEvent *event)
     QPlainTextEdit::mouseReleaseEvent(event);
 }
 
+namespace {
+// Qt draws ordinary spaces, tabs, and line/paragraph separators. These labels
+// cover the other blanks and control characters without changing text layout.
+QString invisibleCharacterLabel(char32_t code)
+{
+    switch (code) {
+    case 0x0000: return QStringLiteral("NUL");
+    case 0x000B: return QStringLiteral("VT");
+    case 0x000C: return QStringLiteral("FF");
+    case 0x001B: return QStringLiteral("ESC");
+    case 0x007F: return QStringLiteral("DEL");
+    case 0x0085: return QStringLiteral("NEL");
+    case 0x00A0: return QStringLiteral("NBSP");
+    case 0x00AD: return QStringLiteral("SHY");
+    case 0x200B: return QStringLiteral("ZWSP");
+    case 0x200C: return QStringLiteral("ZWNJ");
+    case 0x200D: return QStringLiteral("ZWJ");
+    case 0x202F: return QStringLiteral("NNBSP");
+    case 0x2060: return QStringLiteral("WJ");
+    case 0xFEFF: return QStringLiteral("BOM");
+    case '\t': case '\n': case '\r': case 0x2028: case 0x2029:
+        return {};
+    }
+
+    if (code >= ' ' && code <= '~')
+        return {};
+    const auto category = QChar::category(code);
+    const bool blank = category == QChar::Separator_Space || code == 0x2800;
+    const bool control = category == QChar::Other_Control || category == QChar::Other_Format
+                         || category == QChar::Other_Surrogate;
+    // Default-ignorable characters outside the format/control categories,
+    // including variation selectors. Ordinary combining accents stay unmarked.
+    const bool ignorable = code == 0x034F || (code >= 0x115F && code <= 0x1160)
+        || (code >= 0x17B4 && code <= 0x17B5) || (code >= 0x180B && code <= 0x180F)
+        || code == 0x3164 || (code >= 0xFE00 && code <= 0xFE0F) || code == 0xFFA0
+        || (code >= 0xFFF0 && code <= 0xFFF8) || (code >= 0xE0000 && code <= 0xE0FFF);
+    if (blank || control || ignorable)
+        return QStringLiteral("U+%1").arg(static_cast<uint>(code), 4, 16, QLatin1Char('0')).toUpper();
+    return {};
+}
+}
+
+void CodeEditor::paintInvisibleCharacters(QPainter &painter, const QRect &rect)
+{
+    painter.save();
+    painter.setClipRect(rect);
+    QColor ink = palette().color(QPalette::Text);
+    ink.setAlpha(190);
+    painter.setPen(ink);
+
+    for (QTextBlock block = firstVisibleBlock(); block.isValid(); block = block.next()) {
+        const auto geometry = blockBoundingGeometry(block).translated(contentOffset());
+        if (geometry.top() > rect.bottom())
+            break;
+        if (!block.isVisible() || geometry.bottom() < rect.top())
+            continue;
+        const auto *layout = block.layout();
+        if (!layout || !layout->preeditAreaText().isEmpty())
+            continue;
+        const QString text = block.text();
+        for (int n = 0; n < layout->lineCount(); ++n) {
+            const auto line = layout->lineAt(n);
+            const qreal y = geometry.top() + line.y();
+            if (y > rect.bottom())
+                break;
+            if (y + line.height() < rect.top())
+                continue;
+
+            // Several zero-width characters can share the same on-screen
+            // position. Put their labels in one badge in document order.
+            QMap<int, QString> badges;
+            const int end = qMin(line.textStart() + line.textLength(), text.size());
+            for (int i = line.textStart(); i < end;) {
+                const int position = i;
+                const QChar first = text.at(i++);
+                char32_t code = first.unicode();
+                if (first.isHighSurrogate() && i < end && text.at(i).isLowSurrogate())
+                    code = QChar::surrogateToUcs4(first, text.at(i++));
+                const QString label = invisibleCharacterLabel(code);
+                if (label.isEmpty())
+                    continue;
+                const int x = qRound(geometry.left() + line.cursorToX(position));
+                if (x < 0 || x >= viewport()->width())
+                    continue;
+                QString &badge = badges[x];
+                if (!badge.isEmpty())
+                    badge += QLatin1Char(' ');
+                badge += label;
+            }
+            if (badges.isEmpty())
+                continue;
+
+            QFont small = font();
+            small.setPixelSize(qMax(7, qRound(line.height() * 0.45)));
+            painter.setFont(small);
+            const QFontMetricsF metrics(small);
+            const qreal baseline = y + line.height() - metrics.descent();
+            qreal nextLabelX = 0;
+            for (auto badge = badges.cbegin(); badge != badges.cend(); ++badge) {
+                const qreal x = badge.key();
+                const qreal labelX = qMax(x, nextLabelX);
+                const qreal width = metrics.horizontalAdvance(badge.value()) + 2;
+                painter.drawLine(QLineF(x, baseline, x, y + line.height() - 1));
+                if (labelX < viewport()->width())
+                    painter.drawText(QPointF(labelX + 1, baseline), badge.value());
+                nextLabelX = labelX + width + 2;
+            }
+        }
+    }
+    painter.restore();
+}
+
 void CodeEditor::paintEvent(QPaintEvent *event)
 {
     QPlainTextEdit::paintEvent(event);
 
-    if (!m_columnMode)
+    if (!m_showInvisibleCharacters && !m_columnMode)
         return;
 
     QPainter p(viewport());
+    if (m_showInvisibleCharacters)
+        paintInvisibleCharacters(p, event->rect());
+    if (!m_columnMode)
+        return;
+
     const QColor fill(80, 140, 230, 70);
     const QColor border(60, 120, 210, 180);
     p.setPen(border);

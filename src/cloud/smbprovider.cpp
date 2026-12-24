@@ -1,11 +1,12 @@
 #include "smbprovider.h"
+#include "streamproxy.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QTimer>
-#include <QUrl>
+#include <QThreadPool>
 #include <QCoreApplication>
 
 #ifdef _WIN32
@@ -25,11 +26,12 @@
 static void ensureConnected(const QString &base, const QString &user, const QString &pass)
 {
 #ifdef _WIN32
-    if (base.isEmpty() || !base.startsWith("\\\\"))
+    const QString unc = QDir::toNativeSeparators(base);
+    if (!unc.startsWith("\\\\"))
         return;
     NETRESOURCEW nr;
     memset(&nr, 0, sizeof(nr));
-    std::wstring wbase = base.toStdWString();
+    std::wstring wbase = unc.toStdWString();
     nr.dwType = RESOURCETYPE_DISK;
     nr.lpRemoteName = const_cast<wchar_t *>(wbase.c_str());
 
@@ -47,7 +49,7 @@ static void ensureConnected(const QString &base, const QString &user, const QStr
 
 QString SmbShareProvider::absPath(const QString &relPath) const
 {
-    QString base = m_base;
+    QString base = QDir::fromNativeSeparators(m_base);
     // Normalize trailing separators.
     while (base.endsWith('/') || base.endsWith('\\'))
         base.chop(1);
@@ -56,10 +58,7 @@ QString SmbShareProvider::absPath(const QString &relPath) const
         return base;
     if (!rel.startsWith('/'))
         rel = "/" + rel;
-    // UNC paths want backslashes; QDir/QFile accept forward slashes too, but
-    // using backslashes matches what Windows Explorer/WNetAddConnection2 show.
-    QString full = base + rel;
-    return full;
+    return base + rel;
 }
 
 void SmbShareProvider::list(const QString &path)
@@ -135,12 +134,44 @@ void SmbShareProvider::download(const QString &remotePath, const QString &localP
 
 void SmbShareProvider::resolveStreamUrl(const QString &remotePath)
 {
-    // A UNC/local path IS already a directly playable "URL" for any system
-    // media player (via QUrl::fromLocalFile), so no header-injecting relay is
-    // needed here — unlike the cloud REST providers.
     ensureConnected(m_base, m_user, m_pass);
     const QString full = absPath(remotePath);
-    emit streamUrlReady(remotePath, QUrl::fromLocalFile(full).toString());
+    const QFileInfo info(full);
+    if (!info.isFile() || !info.isReadable()) {
+        emit streamFailed(remotePath, tr("Cannot read shared file: %1").arg(info.fileName()));
+        return;
+    }
+    const QString url = StreamProxy::instance()->publishSource(info.fileName(), this, info.size(),
+        [full](const StreamRequest &request) {
+            QThreadPool::globalInstance()->start([full, request] {
+                const auto &response = request.response;
+                if (response->isCancelled())
+                    return;
+                QFile file(full);
+                if (!file.open(QIODevice::ReadOnly) || !file.seek(request.start)) {
+                    response->fail();
+                    return;
+                }
+                if (!response->begin())
+                    return;
+                qint64 remaining = request.length;
+                while (remaining > 0 && !response->isCancelled()) {
+                    const QByteArray chunk = file.read(qMin<qint64>(64 * 1024, remaining));
+                    if (chunk.isEmpty()) {
+                        response->fail();
+                        return;
+                    }
+                    if (!response->write(chunk))
+                        return;
+                    remaining -= chunk.size();
+                }
+                response->finish();
+            });
+        });
+    if (url.isEmpty())
+        emit streamFailed(remotePath, tr("Local stream relay unavailable."));
+    else
+        emit streamUrlReady(remotePath, url);
 }
 
 void SmbShareProvider::upload(const QString &localPath, const QString &remoteDir)

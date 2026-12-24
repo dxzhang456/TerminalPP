@@ -205,9 +205,9 @@ void OneDriveProvider::resolveStreamUrl(const QString &remotePath)
             QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
             QString u = o.value("@microsoft.graph.downloadUrl").toString();
             if (!u.isEmpty()) emit streamUrlReady(remotePath, u);
-            else emit errorOccurred(tr("No stream URL available."));
+            else emit streamFailed(remotePath, tr("No stream URL available."));
         } else {
-            emit errorOccurred(reply->errorString());
+            emit streamFailed(remotePath, reply->errorString());
         }
         reply->deleteLater();
     });
@@ -505,8 +505,8 @@ void DropboxProvider::resolveStreamUrl(const QString &remotePath)
             QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
             QString u = o.value("link").toString();
             if (!u.isEmpty()) emit streamUrlReady(remotePath, u);
-            else emit errorOccurred(tr("No stream URL available."));
-        } else emit errorOccurred(reply->errorString());
+            else emit streamFailed(remotePath, tr("No stream URL available."));
+        } else emit streamFailed(remotePath, reply->errorString());
         reply->deleteLater();
     });
 }
@@ -705,6 +705,7 @@ void BaiduPanProvider::fetchFsIdByPath(const QString &remotePath,
 // call onDlink with the final, token-appended URL.
 void BaiduPanProvider::resolveDlink(const QString &remotePath,
                                     std::function<void(const QString &)> onDlink,
+                                    std::function<void(const QString &)> onError,
                                     int retriesLeft)
 {
     const QString fsId = m_fsIdByPath.value(remotePath);
@@ -713,20 +714,20 @@ void BaiduPanProvider::resolveDlink(const QString &remotePath,
         // Re-list its parent folder to recover the fs_id, then retry, instead
         // of asking the user to refresh manually.
         if (retriesLeft > 0) {
-            fetchFsIdByPath(remotePath, [this, remotePath, onDlink, retriesLeft](bool ok) {
+            fetchFsIdByPath(remotePath, [this, remotePath, onDlink, onError, retriesLeft](bool ok) {
                 if (ok) {
-                    resolveDlink(remotePath, onDlink, retriesLeft - 1);
+                    resolveDlink(remotePath, onDlink, onError, retriesLeft - 1);
                 } else {
                     // Baidu commits an upload asynchronously, so the file can
                     // still be missing from the listing for a moment. Retry
                     // once more after a short delay before giving up.
                     if (retriesLeft > 1) {
                         QTimer::singleShot(1200, this,
-                            [this, remotePath, onDlink, retriesLeft]() {
-                                resolveDlink(remotePath, onDlink, retriesLeft - 1);
+                            [this, remotePath, onDlink, onError, retriesLeft]() {
+                                resolveDlink(remotePath, onDlink, onError, retriesLeft - 1);
                             });
                     } else {
-                        emit errorOccurred(
+                        onError(
                             tr("Baidu Pan: could not resolve the download link for "
                                "\"%1\" (fs_id not found). The file may still be "
                                "finalising on the server — refresh the folder and "
@@ -736,7 +737,7 @@ void BaiduPanProvider::resolveDlink(const QString &remotePath,
             });
             return;
         }
-        emit errorOccurred(tr("Baidu Pan: fs_id unknown for this file; "
+        onError(tr("Baidu Pan: fs_id unknown for this file; "
                               "re-open the folder and try again."));
         return;
     }
@@ -748,9 +749,11 @@ void BaiduPanProvider::resolveDlink(const QString &remotePath,
     q.addQueryItem("dlink", "1");
     url.setQuery(q);
     QNetworkReply *reply = m_net->get(QNetworkRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, onDlink]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, onDlink, onError]() {
         if (reply->error() != QNetworkReply::NoError) {
-            emit errorOccurred(reply->errorString());
+            onError(tr("Baidu Pan: download link request failed (HTTP %1, network error %2).")
+                        .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt())
+                        .arg(reply->error()));
             reply->deleteLater();
             return;
         }
@@ -761,17 +764,18 @@ void BaiduPanProvider::resolveDlink(const QString &remotePath,
             dlink = list.first().toObject().value("dlink").toString();
         reply->deleteLater();
         if (dlink.isEmpty()) {
-            emit errorOccurred(tr("Baidu Pan: no download link (dlink) returned. "
+            onError(tr("Baidu Pan: no download link (dlink) returned (errno=%1). "
                 "Configure your Baidu app token with the download scope: in the "
                 "Baidu developer console enable the \"netdisk\" (download) "
                 "permission and re-authorize so the access_token is issued with "
-                "scope=basic,netdisk."));
+                "scope=basic,netdisk.").arg(o.value("errno").toInt()));
             return;
         }
         // The dlink itself needs the access_token appended to be fetchable.
         QUrl d(dlink);
         QUrlQuery dq(d);
-        dq.addQueryItem("access_token", m_token);
+        if (!dq.hasQueryItem("access_token"))
+            dq.addQueryItem("access_token", m_token);
         d.setQuery(dq);
         onDlink(d.toString(QUrl::FullyEncoded));
     });
@@ -783,7 +787,7 @@ void BaiduPanProvider::download(const QString &remotePath, const QString &localP
         // Baidu requires a desktop/browser User-Agent for dlink downloads.
         downloadUrl(url, remotePath, localPath,
                     {{ "User-Agent", "pan.baidu.com" }});
-    });
+    }, [this](const QString &message) { emit errorOccurred(message); });
 }
 
 void BaiduPanProvider::resolveStreamUrl(const QString &remotePath)
@@ -795,7 +799,7 @@ void BaiduPanProvider::resolveStreamUrl(const QString &remotePath)
     // which injects streamHeaders() (the required User-Agent) upstream.
     resolveDlink(remotePath, [this, remotePath](const QString &url) {
         emit streamUrlReady(remotePath, url);
-    });
+    }, [this, remotePath](const QString &message) { emit streamFailed(remotePath, message); });
 }
 
 void BaiduPanProvider::upload(const QString &localPath, const QString &remoteDir)

@@ -223,6 +223,11 @@ void MainWindow::createActions()
     m_actWordWrap = new QAction(TR("&Word Wrap"), this);
     m_actWordWrap->setCheckable(true);
     connect(m_actWordWrap, &QAction::toggled, this, &MainWindow::toggleWordWrap);
+
+    m_actInvisibleCharacters = new QAction(TR("Show Invisible Characters"), this);
+    m_actInvisibleCharacters->setCheckable(true);
+    connect(m_actInvisibleCharacters, &QAction::toggled,
+            this, &MainWindow::toggleInvisibleCharacters);
 }
 
 void MainWindow::createMenus()
@@ -276,11 +281,13 @@ void MainWindow::createMenus()
 
     // ---------- View ----------
     m_viewMenu = menuBar()->addMenu(TR("&View"));
-    // Keep the two persistent toggle actions' text in sync with the language.
+    // Keep the persistent toggle actions' text in sync with the language.
     m_actLineNumbers->setText(TR("Show &Line Numbers"));
     m_actWordWrap->setText(TR("&Word Wrap"));
+    m_actInvisibleCharacters->setText(TR("Show Invisible Characters"));
     m_viewMenu->addAction(m_actLineNumbers);
     m_viewMenu->addAction(m_actWordWrap);
+    m_viewMenu->addAction(m_actInvisibleCharacters);
     m_viewMenu->addSeparator();
     // Zoom In/Out/Reset: the menu actions carry NO keyboard shortcut of their
     // own (mouse-clickable only). The actual accelerators are registered once,
@@ -394,7 +401,7 @@ void MainWindow::createMenus()
 
     // ---------- Terminal ----------
     m_termMenu = menuBar()->addMenu(TR("&Terminal"));
-    m_termMenu->addAction(TR("New &SSH Session..."), QKeySequence("Ctrl+N"), this, &MainWindow::newSshSession)
+    m_termMenu->addAction(TR("New &SSH Session..."), QKeySequence("Ctrl+Shift+N"), this, &MainWindow::newSshSession)
         ->setShortcutContext(Qt::ApplicationShortcut);
     m_termMenu->addAction(TR("New Serial / &UART Session..."), this, &MainWindow::newSerialSession);
     m_termMenu->addAction(TR("&Reconnect Current"), QKeySequence("Ctrl+Shift+R"), this, &MainWindow::reconnectCurrent);
@@ -608,6 +615,7 @@ EditorTab *MainWindow::addEditorTab()
     EditorTab *tab = new EditorTab(this);
     tab->applyTheme(m_themeManager.current());
     tab->editor()->setShowLineNumbers(m_actLineNumbers->isChecked());
+    tab->editor()->setShowInvisibleCharacters(m_actInvisibleCharacters->isChecked());
     // Apply the current Word Wrap state so a newly opened file wraps
     // immediately instead of requiring a manual toggle off/on.
     tab->editor()->setLineWrapMode(m_actWordWrap->isChecked()
@@ -881,9 +889,30 @@ void MainWindow::clearRecentFiles()
 
 void MainWindow::openFileDialog()
 {
-    QStringList files = QFileDialog::getOpenFileNames(this, TR("Open Files"));
-    for (const QString &f : files)
-        openFile(f);
+    QFileDialog dialog(this);
+    // The Qt file picker supports an extra action alongside Open and Cancel.
+    dialog.setOption(QFileDialog::DontUseNativeDialog);
+    dialog.setWindowTitle(TR("Open Files"));
+    dialog.setFileMode(QFileDialog::ExistingFiles);
+    bool createTextFile = false;
+    auto *newButton = new QPushButton(TR("New Text File"), &dialog);
+    newButton->setAutoDefault(false);
+    if (auto *buttons = dialog.findChild<QDialogButtonBox *>())
+        buttons->addButton(newButton, QDialogButtonBox::ActionRole);
+    else if (auto *layout = dialog.layout())
+        layout->addWidget(newButton);
+    connect(newButton, &QPushButton::clicked, &dialog, [&]() {
+        createTextFile = true;
+        dialog.reject();
+    });
+
+    const int result = dialog.exec();
+    if (createTextFile) {
+        newFile();
+    } else if (result == QDialog::Accepted) {
+        for (const QString &file : dialog.selectedFiles())
+            openFile(file);
+    }
 }
 
 void MainWindow::openHexEditorDialog()
@@ -1656,6 +1685,13 @@ void MainWindow::toggleWordWrap(bool on)
         if (EditorTab *t = qobject_cast<EditorTab *>(m_tabs->widget(i)))
             t->editor()->setLineWrapMode(on ? QPlainTextEdit::WidgetWidth
                                             : QPlainTextEdit::NoWrap);
+}
+
+void MainWindow::toggleInvisibleCharacters(bool on)
+{
+    for (int i = 0; i < m_tabs->count(); ++i)
+        if (EditorTab *t = qobject_cast<EditorTab *>(m_tabs->widget(i)))
+            t->editor()->setShowInvisibleCharacters(on);
 }
 
 // Adjust the terminal (SSH/Serial) font point size by `delta`, clamped.

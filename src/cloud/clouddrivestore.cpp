@@ -26,7 +26,8 @@ QString CloudDriveConfig::backendName() const
     case CB_WebDAV:      return QStringLiteral("WebDAV");
     case CB_SmbShare:    return QStringLiteral("SharedFolder");
     case CB_Sftp:        return QStringLiteral("SFTP");
-    case CB_Ftp:         return QStringLiteral("FTP");
+    case CB_Ftp:         return FtpProvider::securityFromConfig(extra) == FtpProvider::Security::Plain
+                             ? QStringLiteral("FTP") : QStringLiteral("FTPS");
     }
     return QStringLiteral("Cloud");
 }
@@ -189,8 +190,8 @@ CloudProvider *createCloudProvider(const CloudDriveConfig &cfg, QObject *parent)
         if (cfg.host.trimmed().isEmpty())
             return nullptr;          // requires host
         auto *p = new FtpProvider(parent);
-        const int port = cfg.port > 0 ? cfg.port : 21;
-        p->setEndpoint(cfg.host.trimmed(), port, cfg.user, cfg.pass);
+        p->setEndpoint(cfg.host.trimmed(), cfg.port, cfg.user, cfg.pass,
+                       FtpProvider::securityFromConfig(cfg.extra));
         return p;
     }
     }

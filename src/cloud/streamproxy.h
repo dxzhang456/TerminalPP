@@ -7,6 +7,9 @@
 #include <QPair>
 #include <QByteArray>
 #include <QString>
+#include <QPointer>
+#include <functional>
+#include <memory>
 
 class QTcpServer;
 class QTcpSocket;
@@ -35,6 +38,25 @@ class StreamProxy : public QObject
 public:
     static StreamProxy *instance();
 
+    // A source may produce bytes from a worker thread. write() applies
+    // backpressure and returns false when the player disconnects.
+    class StreamResponse {
+    public:
+        virtual ~StreamResponse() = default;
+        virtual bool isCancelled() const = 0;
+        virtual bool begin() = 0;
+        virtual bool write(const QByteArray &chunk) = 0;
+        virtual void finish() = 0;
+        virtual void fail() = 0;
+    };
+    struct StreamRequest {
+        bool head;
+        qint64 start;
+        qint64 length;
+        std::shared_ptr<StreamResponse> response;
+    };
+    using StreamSource = std::function<void(const StreamRequest &)>;
+
     // Register an upstream URL plus the headers that must be sent to it, and
     // return a local URL ("http://127.0.0.1:<port>/<token>/<name>") that any
     // player can fetch. Returns an empty string if the local server cannot be
@@ -42,6 +64,8 @@ public:
     QString publish(const QString &upstreamUrl,
                     const QList<QPair<QByteArray, QByteArray>> &headers,
                     const QString &fileName);
+    QString publishSource(const QString &fileName, QObject *owner,
+                          qint64 sizeHint, StreamSource source);
 
 private slots:
     void onNewConnection();
@@ -54,12 +78,23 @@ private:
     struct Entry {
         QString url;
         QList<QPair<QByteArray, QByteArray>> headers;
+        QByteArray contentType;
+        QPointer<QObject> owner;
+        qint64 size = -1;
+        qint64 expires = 0;
+        StreamSource source;
     };
+    QString registerEntry(Entry entry, const QString &fileName);
+    void relayHttp(QTcpSocket *sock, const Entry &entry, bool head,
+                   const QByteArray &range);
 
     QTcpServer *m_server = nullptr;
     QNetworkAccessManager *m_net = nullptr;
     QHash<QString, Entry> m_entries;   // token -> upstream target
-    quint64 m_counter = 0;
 };
+
+using StreamSource = StreamProxy::StreamSource;
+using StreamRequest = StreamProxy::StreamRequest;
+using StreamResponse = StreamProxy::StreamResponse;
 
 #endif // STREAMPROXY_H

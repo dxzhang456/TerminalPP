@@ -241,6 +241,8 @@ CloudBrowserTab::CloudBrowserTab(CloudProvider *provider, const QString &title,
 
     connect(m_provider, &CloudProvider::listed, this, &CloudBrowserTab::onListed);
     connect(m_provider, &CloudProvider::errorOccurred, this, &CloudBrowserTab::onError);
+    connect(m_provider, &CloudProvider::streamUrlReady, this, &CloudBrowserTab::onStreamReady);
+    connect(m_provider, &CloudProvider::streamFailed, this, &CloudBrowserTab::onStreamFailed);
     connect(m_provider, &CloudProvider::downloadProgress, this,
             [this](qint64 r, qint64 t) {
         if (t > 0)
@@ -1039,55 +1041,71 @@ void CloudBrowserTab::actionOpenWith(const CloudEntry &e)
     });
 }
 
+static bool openStreamPlayer(const QUrl &url)
+{
+    if (url.scheme() == QStringLiteral("http") && url.host() == QStringLiteral("127.0.0.1")) {
+        // The default HTTP handler is typically a browser, which only plays
+        // the formats it supports. Use an installed player when available.
+        QString player = QStandardPaths::findExecutable(QStringLiteral("vlc"));
+#ifdef Q_OS_WIN
+        if (player.isEmpty()) {
+            for (const auto *base : {"ProgramFiles", "ProgramFiles(x86)"}) {
+                const QString folder = qEnvironmentVariable(base);
+                if (folder.isEmpty())
+                    continue;
+                const QString candidate =
+                    QDir(folder).filePath(QStringLiteral("VideoLAN/VLC/vlc.exe"));
+                if (QFileInfo(candidate).isFile()) {
+                    player = candidate;
+                    break;
+                }
+            }
+        }
+#endif
+        if (!player.isEmpty() && QProcess::startDetached(player, { url.toString(QUrl::FullyEncoded) }))
+            return true;
+    }
+    return QDesktopServices::openUrl(url);
+}
+
 void CloudBrowserTab::actionStream(const CloudEntry &e)
 {
-    // Resolve a temporary direct URL and hand it to the system default handler
-    // (media player). This is "边下边播" — the player streams from the URL.
-    //
-    // Some providers only serve that URL when specific headers are present
-    // (Baidu Pan demands "User-Agent: pan.baidu.com" and otherwise answers
-    // error_code 31326 "user is not authorized"; Google Drive needs the bearer
-    // token). A player/browser cannot send custom headers, so when the provider
-    // reports such requirements we republish the URL through the local
-    // StreamProxy and give the player that header-free localhost URL instead.
-    auto *conn = new QMetaObject::Connection();
-    *conn = connect(m_provider, &CloudProvider::streamUrlReady, this,
-        [this, conn, e](const QString &, const QString &url) {
-            disconnect(*conn);
-            delete conn;
-            QString playUrl = url;
-            const auto headers = m_provider->streamHeaders();
-            if (!headers.isEmpty()) {
-                const QString local =
-                    StreamProxy::instance()->publish(url, headers, e.name);
-                if (local.isEmpty()) {
-                    // Relay unavailable -> fall back to download-then-play.
-                    emit statusMessage(
-                        TRc("Local stream relay unavailable; downloading first…"));
-                    const QString tmp = tempDownloadPath(e.name);
-                    downloadThen(e, tmp, [](const QString &lp) {
-                        QDesktopServices::openUrl(QUrl::fromLocalFile(lp));
-                    });
-                    return;
-                }
-                playUrl = local;
-            }
-            emit statusMessage(TRc("Streaming via system player…"));
-            QDesktopServices::openUrl(QUrl(playUrl));
-        });
-    auto *econn = new QMetaObject::Connection();
-    *econn = connect(m_provider, &CloudProvider::errorOccurred, this,
-        [this, econn, e](const QString &msg) {
-            disconnect(*econn);
-            delete econn;
-            // Streaming unsupported -> fall back to download-to-temp then play.
-            emit statusMessage(TRc("Streaming unavailable (%1); downloading first…").arg(msg));
-            const QString local = tempDownloadPath(e.name);
-            downloadThen(e, local, [](const QString &lp) {
-                QDesktopServices::openUrl(QUrl::fromLocalFile(lp));
-            });
-        });
+    if (m_pendingStream && m_pendingStream->path == e.path)
+        return;
+    m_pendingStream = e;
     m_provider->resolveStreamUrl(e.path);
+}
+
+void CloudBrowserTab::onStreamReady(const QString &path, const QString &url)
+{
+    if (!m_pendingStream || m_pendingStream->path != path)
+        return;
+    const auto headers = m_provider->streamHeaders();
+    const QString playUrl = headers.isEmpty()
+        ? url : StreamProxy::instance()->publish(url, headers, m_pendingStream->name);
+    if (playUrl.isEmpty()) {
+        onStreamFailed(path, TRc("Local stream relay unavailable."));
+        return;
+    }
+    if (!openStreamPlayer(QUrl(playUrl))) {
+        onStreamFailed(path, TRc("Could not open the media player."));
+        return;
+    }
+    m_pendingStream.reset();
+    emit statusMessage(TRc("Streaming via system player…"));
+}
+
+void CloudBrowserTab::onStreamFailed(const QString &path, const QString &message)
+{
+    if (!m_pendingStream || m_pendingStream->path != path)
+        return;
+    const CloudEntry e = *m_pendingStream;
+    m_pendingStream.reset();
+    emit statusMessage(TRc("Streaming unavailable (%1); downloading first…").arg(message));
+    const QString local = tempDownloadPath(e.name);
+    downloadThen(e, local, [](const QString &lp) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(lp));
+    });
 }
 
 void CloudBrowserTab::actionOpenDefault(const CloudEntry &e)

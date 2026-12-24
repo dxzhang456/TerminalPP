@@ -30,7 +30,7 @@
 - 行尾转换：Windows (CRLF) / Unix (LF) / Mac (CR)，打开时自动检测
 - 内置多套配色主题：Default / Monokai / Deep Black / Blue light / Twilight / Choco
 - 字体缩放（Ctrl+滚轮 / Ctrl +/- / Ctrl+0；Ctrl++/Ctrl+-/Ctrl+0 均以独立 QShortcut 注册，SSH/串口标签页同样可用 Ctrl +/- 调整终端字体大小）
-- 自动换行开关、行号显示开关
+- 「视图」菜单可切换自动换行、行号和不可见字符。不可见字符默认隐藏；启用后会标出空格、Tab、逻辑换行、零宽字符和控制符，正文与保存内容不受影响。
 - 打印（Ctrl+P）
 - 命令行传参直接打开文件
 - 状态栏显示行列号、语言、编码、行尾
@@ -85,7 +85,7 @@
 
 - **Connect Cloud Drive...**：**百度网盘** 与通用 **WebDAV**（坚果云/Nutstore、自建服务器等）。认证：百度用 OAuth2 访问令牌，WebDAV 用 URL + 账号密码。
 - **Connect Shared Folder...**：**Windows / Samba 共享文件夹**，填入 UNC 路径（如 `\\server\share` 或 `//server/share`）。Windows 对 SMB 协议版本（SMB1/CIFS、SMB2、SMB3）的协商完全透明，应用层无需选择版本即可兼容任意服务器支持的 SMB 方言；若需认证会用 `WNetAddConnection2` 以提供的用户名密码临时建立连接。
-- **Connect SFTP/FTP...**：**SFTP**（基于项目已内置的原生 libssh2，与 SSH 终端共用同一套库，无需外部 sftp.exe，支持密码或私钥文件认证）与 **FTP**（纯 `QTcpSocket` 实现 RFC 959 控制通道 + PASV 被动模式数据通道，Qt6 已移除 QFtp，故自实现，不依赖外部 ftp.exe）。
+- **Connect SFTP/FTP...**：支持 **SFTP**、普通 **FTP**、**显式 FTPS**（通常用端口 21）和 **隐式 FTPS**（通常用端口 990）。FTPS 会验证服务器证书，并加密控制和数据连接。
 
 每种连接的浏览器标签页功能完全一致：
 - **浏览**：树状列出文件夹与文件（名称/大小/修改时间），双击进入子文件夹，支持后退/上级/刷新。
@@ -93,7 +93,7 @@
 - **右键菜单**：
   - **文本文件** → 内部编辑器打开（含编码自动识别，避免中文乱码，各类源代码均可编辑）。
   - **图片** → 内部图片查看/编辑器；**无论图片过大或过小都会在打开时自动缩放到可视范围**，支持手动放大/缩小。
-  - **视频/音频** → 「Stream（边下边播）」；共享文件夹/SFTP/FTP 的本地/原生路径可直接播放，百度网盘等需特殊请求头的场景通过本机 `StreamProxy` 中转；无法流式时自动回退为先下载再播放。
+  - **视频/音频** → 「Stream（边下边播）」；百度网盘、共享文件夹、FTP 和 FTPS 通过本机中转边读边播。FTP/FTPS 跳转进度需要服务端支持 `REST`。如果系统已有 VLC，优先用它打开本机流；没有 VLC 时由默认程序打开。SFTP 保留先下载再播放。
   - **其它类型文件** → 「Open With...」选择外部程序打开，或「Open（系统默认程序）」；未知扩展名的文件会先下载后按字节内容嗅探是否为文本。
   - **Download...** / **Download Folder...** → 下载到指定本地路径（会在 Transfers 面板中跟踪进度）。
   - **Rename...** → 重命名文件或文件夹。
@@ -352,8 +352,8 @@ cmake --build build -j
 
 | 快捷键 | 功能 |
 |--------|------|
-| `Ctrl+N` (File) / `Ctrl+N` (Terminal) | 新建文件 / 新建 SSH 会话 |
-| `Ctrl+O` | 打开文件 |
+| `Ctrl+N` / `Ctrl+Shift+N` | 新建文本文件 / 新建 SSH 会话 |
+| `Ctrl+O` | 多选打开已有文件，或点击「新建文本文件」 |
 | `Ctrl+S` / `Ctrl+Shift+S` | 保存 / 全部保存 |
 | `Ctrl+P` | 打印 |
 | `Ctrl+W` | 关闭当前标签 |

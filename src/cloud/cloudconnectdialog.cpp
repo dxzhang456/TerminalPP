@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QMessageBox>
 #include <QFileDialog>
+#include <QIntValidator>
 
 static QString TRc(const char *s) { return I18n::instance()->tr(QString::fromUtf8(s)); }
 
@@ -101,6 +102,7 @@ CloudConnectDialog::CloudConnectDialog(Mode mode, QWidget *parent)
     m_portLabel = new QLabel(TRc("Port:"), this);
     m_port = new QLineEdit(this);
     m_port->setMaximumWidth(80);
+    m_port->setValidator(new QIntValidator(1, 65535, m_port));
     grid->addWidget(m_portLabel, 5, 2);
     grid->addWidget(m_port, 5, 3);
 
@@ -134,6 +136,20 @@ CloudConnectDialog::CloudConnectDialog(Mode mode, QWidget *parent)
             m_keyPath->setText(f);
     });
     grid->addWidget(m_browseKey, 9, 3);
+
+    m_ftpSecurityLabel = new QLabel(TRc("Type:"), this);
+    m_ftpSecurity = new QComboBox(this);
+    m_ftpSecurity->addItem(QStringLiteral("FTP"), QString());
+    m_ftpSecurity->addItem(TRc("FTPS (Explicit TLS)"), QStringLiteral("explicit-tls"));
+    m_ftpSecurity->addItem(TRc("FTPS (Implicit TLS)"), QStringLiteral("implicit-tls"));
+    grid->addWidget(m_ftpSecurityLabel, 10, 0);
+    grid->addWidget(m_ftpSecurity, 10, 1, 1, 3);
+    connect(m_ftpSecurity, &QComboBox::currentIndexChanged, this, [this]() {
+        if (m_backend->currentData().toInt() == Ftp) {
+            const auto mode = FtpProvider::securityFromConfig(m_ftpSecurity->currentData().toString());
+            m_port->setPlaceholderText(QString::number(FtpProvider::defaultPort(mode)));
+        }
+    });
 
     m_hint = new QLabel(this);
     m_hint->setWordWrap(true);
@@ -335,8 +351,10 @@ void CloudConnectDialog::onBackendChanged(int)
     m_host->setVisible(isHostBased);
     m_portLabel->setVisible(isHostBased);
     m_port->setVisible(isHostBased);
-    if (isHostBased && m_port->text().isEmpty())
-        m_port->setText(isSftp ? "22" : "21");
+    m_ftpSecurityLabel->setVisible(isFtp);
+    m_ftpSecurity->setVisible(isFtp);
+    const auto ftpMode = FtpProvider::securityFromConfig(m_ftpSecurity->currentData().toString());
+    m_port->setPlaceholderText(QString::number(isSftp ? 22 : FtpProvider::defaultPort(ftpMode)));
 
     // "Extra" row: WebDAV base URL, or SMB UNC path.
     m_extra->setVisible(isWebDav || isSmb);
@@ -395,8 +413,8 @@ void CloudConnectDialog::onBackendChanged(int)
                             "libssh2 client as the SSH terminal feature — no external sftp.exe."));
         break;
     case Ftp:
-        m_hint->setText(TRc("Enter the FTP server host and port (default 21) and your account "
-                            "credentials. Uses passive-mode (PASV) data connections."));
+        m_hint->setText(TRc("Select FTP, explicit FTPS (default port 21), or implicit FTPS (default port 990). "
+                            "Enter the host and your account credentials."));
         break;
     }
 }
@@ -453,8 +471,8 @@ CloudProvider *CloudConnectDialog::createProvider(QObject *parent) const
         if (m_host->text().trimmed().isEmpty())
             return nullptr;
         auto *p = new FtpProvider(parent);
-        const int port = m_port->text().toInt() > 0 ? m_port->text().toInt() : 21;
-        p->setEndpoint(m_host->text().trimmed(), port, m_user->text(), m_pass->text());
+        p->setEndpoint(m_host->text().trimmed(), m_port->text().toInt(), m_user->text(), m_pass->text(),
+                       FtpProvider::securityFromConfig(m_ftpSecurity->currentData().toString()));
         return p;
     }
     }
@@ -480,7 +498,7 @@ CloudDriveConfig CloudConnectDialog::config() const
     c.clientId  = m_clientId->text().trimmed();
     c.secretKey = m_secretKey->text().trimmed();
     c.token     = m_token->text().trimmed();
-    c.extra     = m_extra->text().trimmed();
+    c.extra     = c.backend == CB_Ftp ? m_ftpSecurity->currentData().toString() : m_extra->text().trimmed();
     c.user      = m_user->text();
     c.pass      = m_pass->text();
     c.host      = m_host->text().trimmed();
@@ -508,7 +526,9 @@ void CloudConnectDialog::setConfig(const CloudDriveConfig &cfg)
     if (!cfg.secretKey.isEmpty())
         m_secretKey->setText(cfg.secretKey);
     m_token->setText(cfg.token);
-    m_extra->setText(cfg.extra);
+    m_extra->setText(cfg.backend == CB_Ftp ? QString() : cfg.extra);
+    const int ftpMode = cfg.backend == CB_Ftp ? m_ftpSecurity->findData(cfg.extra) : -1;
+    m_ftpSecurity->setCurrentIndex(ftpMode >= 0 ? ftpMode : 0);
     m_user->setText(cfg.user);
     m_pass->setText(cfg.pass);
     m_host->setText(cfg.host);

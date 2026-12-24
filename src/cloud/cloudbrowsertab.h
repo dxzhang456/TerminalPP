@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QStringList>
 #include <memory>
+#include <optional>
 #include "cloudprovider.h"
 #include "editor/thememanager.h"
 
@@ -79,6 +80,8 @@ private slots:
     void onContextMenu(const QPoint &pos);
     void onListed(const QString &path, const QVector<CloudEntry> &entries);
     void onError(const QString &message);
+    void onStreamReady(const QString &path, const QString &url);
+    void onStreamFailed(const QString &path, const QString &message);
 
 private:
     enum Kind { Text, Image, Video, Audio, Other };
@@ -208,6 +211,7 @@ private:
     void trackedDelete(const QString &remotePath, bool isDir, const QString &name = QString());
 
     CloudProvider *m_provider = nullptr;
+    std::optional<CloudEntry> m_pendingStream;
     QString m_title;
     QString m_currentPath;
     QVector<QString> m_history;      // back stack

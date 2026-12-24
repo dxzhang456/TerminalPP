@@ -5,6 +5,7 @@
 #include <QObject>
 
 class LineNumberArea;
+class QPainter;
 
 // A capable code editor widget replicating Notepad--'s core editing pane:
 //  * line number gutter
@@ -24,6 +25,7 @@ public:
 
     void setShowLineNumbers(bool show);
     bool showLineNumbers() const { return m_showLineNumbers; }
+    void setShowInvisibleCharacters(bool show);
 
     void setTabWidthChars(int chars);
     int  tabWidthChars() const { return m_tabWidth; }
@@ -64,6 +66,7 @@ private slots:
 private:
     void matchBrackets();
     QString currentIndent() const;
+    void paintInvisibleCharacters(QPainter &painter, const QRect &rect);
 
     // --- Column editing helpers ---
     // Convert a viewport point to (block, columnInChars).
@@ -87,6 +90,7 @@ private:
 
     LineNumberArea *m_lineNumberArea = nullptr;
     bool   m_showLineNumbers = true;
+    bool   m_showInvisibleCharacters = false;
     int    m_tabWidth = 4;
     bool   m_useSpaces = true;
     QColor m_currentLineColor = QColor(232, 242, 254);

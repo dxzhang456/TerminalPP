@@ -184,6 +184,10 @@ void I18n::loadTable()
     // ---- View menu ----
     add("Show &Line Numbers","显示行号(&L)","顯示行號(&L)","Mostrar números de &línea","Afficher les numéros de &ligne","&Zeilennummern anzeigen","Показать &номера строк","行番号を表示(&L)","줄 번호 표시(&L)");
     add("&Word Wrap",        "自动换行(&W)","自動換行(&W)","&Ajuste de línea","&Retour à la ligne","&Zeilenumbruch","&Перенос слов","右端で折り返す(&W)","자동 줄 바꿈(&W)");
+    add("Show Invisible Characters", "显示不可见字符", "顯示不可見字元",
+        "Mostrar caracteres invisibles", "Afficher les caractères invisibles",
+        "Unsichtbare Zeichen anzeigen", "Показать невидимые символы",
+        "不可視文字を表示", "보이지 않는 문자 표시");
     add("Zoom &In",          "放大(&I)",  "放大(&I)",  "&Acercar",     "&Zoom avant",   "Ver&größern",   "&Увеличить",      "拡大(&I)",      "확대(&I)");
     add("Zoom &Out",         "缩小(&O)",  "縮小(&O)",  "A&lejar",      "Zoom a&rrière", "Ver&kleinern",  "У&меньшить",      "縮小(&O)",      "축소(&O)");
     add("&Reset Zoom",       "重置缩放(&R)","重設縮放(&R)","&Restablecer zoom","&Réinitialiser le zoom","Zoom &zurücksetzen","&Сбросить масштаб","ズームをリセット(&R)","확대/축소 초기화(&R)");
@@ -737,15 +741,29 @@ void I18n::loadTable()
     add("Downloaded to %1",  "已下载到 %1","已下載到 %1","Descargado en %1","Téléchargé vers %1","Heruntergeladen nach %1","Скачано в %1","%1 にダウンロード完了","%1 에 다운로드됨");
     add("Streaming via system player…","正在用系统播放器流式播放…","正在用系統播放器串流…","Transmitiendo con el reproductor del sistema…","Diffusion via le lecteur système…","Streaming über Systemplayer…","Потоковое воспроизведение системным плеером…","システムプレーヤーでストリーミング中…","시스템 플레이어로 스트리밍 중…");
     add("Streaming unavailable (%1); downloading first…","无法流式播放（%1）；改为先下载…","無法串流（%1）；改為先下載…","Transmisión no disponible (%1); descargando primero…","Diffusion indisponible (%1) ; téléchargement d'abord…","Streaming nicht verfügbar (%1); lade zuerst herunter…","Потоковое недоступно (%1); сначала загрузка…","ストリーミング不可（%1）。先にダウンロードします…","스트리밍 불가(%1); 먼저 다운로드 중…");
-    add("Local stream relay unavailable; downloading first…",
-        "本地流式中转启动失败；改为先下载…",
-        "本機串流中轉啟動失敗；改為先下載…",
-        "Relé de transmisión local no disponible; descargando primero…",
-        "Relais de diffusion local indisponible ; téléchargement d'abord…",
-        "Lokales Stream-Relay nicht verfügbar; lade zuerst herunter…",
-        "Локальный ретранслятор недоступен; сначала загрузка…",
-        "ローカル中継の起動に失敗しました。先にダウンロードします…",
-        "로컬 스트림 중계를 사용할 수 없음; 먼저 다운로드 중…");
+    add("Local stream relay unavailable.", "无法启动本地播放中转。", "無法啟動本機播放中轉。",
+        "No se pudo iniciar el relé local.", "Impossible de démarrer le relais local.",
+        "Die lokale Weiterleitung konnte nicht gestartet werden.", "Не удалось запустить локальный ретранслятор.",
+        "ローカル中継を開始できませんでした。", "로컬 스트림 중계를 시작할 수 없습니다.");
+    add("FTPS (Explicit TLS)", "FTPS（显式 TLS）", "FTPS（顯式 TLS）",
+        "FTPS (TLS explícito)", "FTPS (TLS explicite)", "FTPS (explizites TLS)",
+        "FTPS (явный TLS)", "FTPS（明示的 TLS）", "FTPS(명시적 TLS)");
+    add("FTPS (Implicit TLS)", "FTPS（隐式 TLS）", "FTPS（隱式 TLS）",
+        "FTPS (TLS implícito)", "FTPS (TLS implicite)", "FTPS (implizites TLS)",
+        "FTPS (неявный TLS)", "FTPS（暗黙的 TLS）", "FTPS(암시적 TLS)");
+    add("Select FTP, explicit FTPS (default port 21), or implicit FTPS (default port 990). Enter the host and your account credentials.",
+        "选择 FTP、显式 FTPS（默认端口 21）或隐式 FTPS（默认端口 990），再输入主机和账户信息。",
+        "選擇 FTP、顯式 FTPS（預設連接埠 21）或隱式 FTPS（預設連接埠 990），再輸入主機與帳戶資訊。",
+        "Selecciona FTP, FTPS explícito (puerto 21) o FTPS implícito (puerto 990). Indica el servidor y tu cuenta.",
+        "Choisissez FTP, FTPS explicite (port 21) ou FTPS implicite (port 990). Indiquez l’hôte et vos identifiants.",
+        "FTP, explizites FTPS (Port 21) oder implizites FTPS (Port 990) wählen. Host und Zugangsdaten eingeben.",
+        "Выберите FTP, явный FTPS (порт 21) или неявный FTPS (порт 990). Введите хост и данные учётной записи.",
+        "FTP、明示的 FTPS（ポート 21）、または暗黙的 FTPS（ポート 990）を選び、ホストと認証情報を入力してください。",
+        "FTP, 명시적 FTPS(포트 21) 또는 암시적 FTPS(포트 990)를 선택하고 호스트와 계정 정보를 입력하세요.");
+    add("Could not open the media player.", "无法打开媒体播放器。", "無法開啟媒體播放器。",
+        "No se pudo abrir el reproductor.", "Impossible d'ouvrir le lecteur.",
+        "Der Mediaplayer konnte nicht geöffnet werden.", "Не удалось открыть медиаплеер.",
+        "メディアプレーヤーを開けませんでした。", "미디어 플레이어를 열 수 없습니다.");
     add("VS Code (code) not found on PATH; opening internally.","PATH 中未找到 VS Code (code)；改为内部打开。","PATH 中找不到 VS Code (code)；改為內部開啟。","VS Code (code) no está en PATH; abriendo internamente.","VS Code (code) introuvable dans PATH ; ouverture interne.","VS Code (code) nicht im PATH; intern geöffnet.","VS Code (code) не найден в PATH; открываю внутри.","VS Code (code) が PATH にありません。内部で開きます。","PATH에 VS Code(code)가 없어 내부에서 엽니다.");
 
     // ---- Cloud transfers (upload/download manager + panel) ----
@@ -1186,6 +1204,9 @@ void I18n::loadTable()
 
     // ---- Dialogs / messages ----
     add("Open Files",        "打开文件",  "開啟檔案",  "Abrir archivos","Ouvrir des fichiers","Dateien öffnen","Открыть файлы","ファイルを開く","파일 열기");
+    add("New Text File", "新建文本文件", "新增文字檔", "Nuevo archivo de texto",
+        "Nouveau fichier texte", "Neue Textdatei", "Создать текстовый файл",
+        "新規テキストファイル", "새 텍스트 파일");
     add("Save As",           "另存为",    "另存為",    "Guardar como", "Enregistrer sous","Speichern unter","Сохранить как","名前を付けて保存","다른 이름으로 저장");
     add("Clipboard History", "剪贴板历史","剪貼簿歷史","Historial del portapapeles","Historique du presse-papiers","Zwischenablage-Verlauf","История буфера обмена","クリップボード履歴","클립보드 기록");
     add("Clear",             "清空",      "清除",      "Borrar",       "Effacer",       "Leeren",        "Очистить",        "クリア",        "지우기");

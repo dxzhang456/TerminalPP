@@ -4,9 +4,9 @@
 #include "cloudprovider.h"
 #include <QString>
 
-// Minimal FTP client built directly on QTcpSocket (the classic RFC 959
-// control-channel + PASV data-channel protocol) — no QFtp (removed from Qt5
-// Network in Qt6) and no external ftp.exe dependency.
+// FTP and FTPS use the Qt TCP/TLS sockets, with an independent passive data
+// channel for each transfer. The control and data channels both use TLS in
+// either FTPS mode.
 //
 // All work happens on a dedicated worker thread (FtpWorker) that owns the
 // control connection and opens a fresh PASV data connection for every
@@ -16,15 +16,25 @@ class FtpProvider : public CloudProvider
 {
     Q_OBJECT
 public:
+    enum class Security { Plain, ExplicitTls, ImplicitTls };
+    static Security securityFromConfig(const QString &mode);
+    static int defaultPort(Security mode) { return mode == Security::ImplicitTls ? 990 : 21; }
+
     explicit FtpProvider(QObject *parent = nullptr);
     ~FtpProvider() override;
 
     void setEndpoint(const QString &host, int port, const QString &user,
-                     const QString &pass) {
-        m_host = host; m_port = port; m_user = user; m_pass = pass;
+                     const QString &pass, Security security = Security::Plain) {
+        m_host = host;
+        m_port = port > 0 && port <= 65535 ? port : defaultPort(security);
+        m_user = user;
+        m_pass = pass;
+        m_security = security;
     }
 
-    QString providerName() const override { return QStringLiteral("FTP"); }
+    QString providerName() const override {
+        return m_security == Security::Plain ? QStringLiteral("FTP") : QStringLiteral("FTPS");
+    }
     QString rootPath() const override { return QStringLiteral("/"); }
 
     void list(const QString &path) override;
@@ -45,12 +55,14 @@ private slots:
     void onWorkerUploadProgress(const QString &localPath, qint64 done, qint64 total);
     void onWorkerUploadFinished(const QString &localPath, const QString &remoteDir);
     void onWorkerOpFinished();
+    void onWorkerStreamSize(const QString &remotePath, qint64 size);
 
 private:
     void ensureWorker();
 
     QString m_host, m_user, m_pass;
     int m_port = 21;
+    Security m_security = Security::Plain;
 
     class FtpWorker *m_worker = nullptr;
     class QThread *m_thread = nullptr;

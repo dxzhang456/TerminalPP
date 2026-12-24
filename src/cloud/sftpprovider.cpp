@@ -450,10 +450,8 @@ void SftpProvider::download(const QString &remotePath, const QString &localPath)
 void SftpProvider::resolveStreamUrl(const QString &remotePath)
 {
     // SFTP has no "temporary direct URL" concept; stream by downloading to a
-    // temp file first (the browser tab already falls back to this when
-    // errorOccurred() is emitted for unsupported streaming).
-    Q_UNUSED(remotePath);
-    emit errorOccurred(tr("Streaming not supported over SFTP; downloading instead."));
+    // temp file first (the browser tab handles this fallback).
+    emit streamFailed(remotePath, tr("Streaming not supported over SFTP; downloading instead."));
 }
 
 void SftpProvider::upload(const QString &localPath, const QString &remoteDir)

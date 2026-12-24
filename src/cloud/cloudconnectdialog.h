@@ -80,6 +80,8 @@ private:
     QLabel *m_passLabel = nullptr;
     QLabel *m_hostLabel = nullptr;
     QLabel *m_portLabel = nullptr;
+    QLabel *m_ftpSecurityLabel = nullptr;
+    QComboBox *m_ftpSecurity = nullptr;
     QLabel *m_keyPathLabel = nullptr;
     QLabel *m_hint = nullptr;
     QPushButton *m_loginBtn = nullptr;  // "Login in Browser" (OAuth)

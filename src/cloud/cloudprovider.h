@@ -57,11 +57,10 @@ public:
     virtual void download(const QString &remotePath, const QString &localPath) = 0;
 
     // Resolve a temporary, directly-playable URL for a file (used for video
-    // streaming / "边下边播"). Emits streamUrlReady() or errorOccurred().
+    // streaming / "边下边播"). Emits streamUrlReady() or streamFailed().
     // Default: not supported -> callers fall back to download.
     virtual void resolveStreamUrl(const QString &remotePath) {
-        Q_UNUSED(remotePath);
-        emit errorOccurred(tr("Streaming not supported by this provider."));
+        emit streamFailed(remotePath, tr("Streaming not supported by this provider."));
     }
 
     // Headers that MUST accompany a request to the URL reported by
@@ -117,6 +116,7 @@ signals:
     void uploadFinished(const QString &localPath, const QString &remoteDir);
     void operationFinished();
     void streamUrlReady(const QString &remotePath, const QString &url);
+    void streamFailed(const QString &remotePath, const QString &message);
     void errorOccurred(const QString &message);
 };
 

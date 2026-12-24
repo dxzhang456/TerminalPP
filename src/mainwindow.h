@@ -110,6 +110,7 @@ private slots:
     // --- View ---
     void toggleLineNumbers(bool on);
     void toggleWordWrap(bool on);
+    void toggleInvisibleCharacters(bool on);
     void zoomIn();
     void zoomOut();
     void zoomReset();
@@ -320,6 +321,7 @@ private:
     QAction *m_actCut = nullptr;
     QAction *m_actLineNumbers = nullptr;
     QAction *m_actWordWrap = nullptr;
+    QAction *m_actInvisibleCharacters = nullptr;
     QAction *m_actAutoSave = nullptr;
     QActionGroup *m_langGroup = nullptr;
     QActionGroup *m_encGroup = nullptr;   // exclusive group of Encoding entries
