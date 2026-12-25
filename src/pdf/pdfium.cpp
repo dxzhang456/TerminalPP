@@ -13,6 +13,9 @@
 #ifdef Q_OS_WIN
 #  include <windows.h>
 #endif
+#ifdef Q_OS_ANDROID
+#  include <dlfcn.h>
+#endif
 
 // ===========================================================================
 // PDFium public C API — declared locally so we need no pdfium headers.
@@ -133,6 +136,11 @@ struct PdfiumApi
 // Candidate locations for pdfium.dll, in priority order.
 QStringList candidatePaths()
 {
+#ifdef Q_OS_ANDROID
+    // The shared library is packaged in the APK's native library directory,
+    // so a bare soname is all the dynamic loader needs.
+    return { QStringLiteral("libpdfium.so") };
+#else
     QStringList c;
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
 
@@ -173,6 +181,54 @@ QStringList candidatePaths()
     if (!appDir.isEmpty())
         c << appDir + QStringLiteral("/pdfium/pdfium.dll");
     return c;
+#endif
+}
+
+// Resolve every entry point we use through the given symbol lookup, and report
+// whether the mandatory core set is present.
+template <typename SymFn>
+bool bindSymbols(PdfiumApi &api, SymFn sym)
+{
+    api.InitLibrary           = (Fn_InitLibrary)           sym("FPDF_InitLibrary");
+    api.InitLibraryWithConfig = (Fn_InitLibraryWithConfig) sym("FPDF_InitLibraryWithConfig");
+    api.DestroyLibrary        = (Fn_DestroyLibrary)        sym("FPDF_DestroyLibrary");
+    api.LoadDocument          = (Fn_LoadDocument)          sym("FPDF_LoadDocument");
+    api.LoadMemDocument       = (Fn_LoadMemDocument)       sym("FPDF_LoadMemDocument");
+    api.CloseDocument         = (Fn_CloseDocument)         sym("FPDF_CloseDocument");
+    api.GetPageCount          = (Fn_GetPageCount)          sym("FPDF_GetPageCount");
+    api.LoadPage              = (Fn_LoadPage)              sym("FPDF_LoadPage");
+    api.ClosePage             = (Fn_ClosePage)             sym("FPDF_ClosePage");
+    api.GetPageWidthF         = (Fn_GetPageWidthF)         sym("FPDF_GetPageWidthF");
+    api.GetPageHeightF        = (Fn_GetPageHeightF)        sym("FPDF_GetPageHeightF");
+    api.GetPageWidthD         = (Fn_GetPageWidth)          sym("FPDF_GetPageWidth");
+    api.GetPageHeightD        = (Fn_GetPageHeight)         sym("FPDF_GetPageHeight");
+    api.BitmapCreateEx        = (Fn_BitmapCreateEx)        sym("FPDFBitmap_CreateEx");
+    api.BitmapFillRect        = (Fn_BitmapFillRect)        sym("FPDFBitmap_FillRect");
+    api.BitmapDestroy         = (Fn_BitmapDestroy)         sym("FPDFBitmap_Destroy");
+    api.RenderPageBitmap      = (Fn_RenderPageBitmap)      sym("FPDF_RenderPageBitmap");
+    api.GetLastErrorFn        = (Fn_GetLastError)          sym("FPDF_GetLastError");
+    api.TextLoadPage          = (Fn_TextLoadPage)          sym("FPDFText_LoadPage");
+    api.TextClosePage         = (Fn_TextClosePage)         sym("FPDFText_ClosePage");
+    api.TextCountChars        = (Fn_TextCountChars)        sym("FPDFText_CountChars");
+    api.TextGetText           = (Fn_TextGetText)           sym("FPDFText_GetText");
+    api.TextGetCharBox        = (Fn_TextGetCharBox)        sym("FPDFText_GetCharBox");
+    api.TextGetUnicode        = (Fn_TextGetUnicode)        sym("FPDFText_GetUnicode");
+    api.BookmarkGetFirstChild = (Fn_BookmarkGetFirstChild) sym("FPDFBookmark_GetFirstChild");
+    api.BookmarkGetNextSibling= (Fn_BookmarkGetNextSibling)sym("FPDFBookmark_GetNextSibling");
+    api.BookmarkGetTitle      = (Fn_BookmarkGetTitle)      sym("FPDFBookmark_GetTitle");
+    api.BookmarkGetDest       = (Fn_BookmarkGetDest)       sym("FPDFBookmark_GetDest");
+    api.BookmarkGetAction     = (Fn_BookmarkGetAction)     sym("FPDFBookmark_GetAction");
+    api.ActionGetDest         = (Fn_ActionGetDest)         sym("FPDFAction_GetDest");
+    api.DestGetDestPageIndex  = (Fn_DestGetDestPageIndex)  sym("FPDFDest_GetDestPageIndex");
+
+    // The minimum set we cannot work without.
+    return (api.InitLibrary || api.InitLibraryWithConfig) &&
+           api.LoadDocument && api.LoadMemDocument && api.CloseDocument &&
+           api.GetPageCount && api.LoadPage && api.ClosePage &&
+           api.BitmapCreateEx && api.BitmapFillRect && api.BitmapDestroy &&
+           api.RenderPageBitmap &&
+           (api.GetPageWidthF || api.GetPageWidthD) &&
+           (api.GetPageHeightF || api.GetPageHeightD);
 }
 
 PdfiumApi *loadApi()
@@ -267,9 +323,39 @@ PdfiumApi *loadApi()
         api.log << QStringLiteral("loaded: %1").arg(native);
         break;
     }
+#elif defined(Q_OS_ANDROID)
+    for (const QString &cand : candidatePaths()) {
+        void *handle = dlopen(cand.toUtf8().constData(), RTLD_NOW);
+        if (!handle) {
+            const char *err = dlerror();
+            api.log << QStringLiteral("load failed: %1 (%2)")
+                           .arg(cand, QString::fromUtf8(err ? err : ""));
+            continue;
+        }
+        if (!bindSymbols(api, [handle](const char *name) -> void * {
+                return dlsym(handle, name);
+            })) {
+            api.log << QStringLiteral("missing required exports: %1").arg(cand);
+            dlclose(handle);
+            continue;
+        }
+
+        if (api.InitLibraryWithConfig) {
+            FPDF_LIBRARY_CONFIG_T cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.version = 2;
+            api.InitLibraryWithConfig(&cfg);
+        } else {
+            api.InitLibrary();
+        }
+        api.ok = true;
+        api.path = cand;
+        api.log << QStringLiteral("loaded: %1").arg(cand);
+        break;
+    }
 #else
     api.log << QStringLiteral("PDFium dynamic loading is implemented for "
-                              "Windows only in this build.");
+                              "Windows and Android in this build.");
 #endif
     if (!api.ok)
         api.log << QStringLiteral("PDFium unavailable — falling back to the "

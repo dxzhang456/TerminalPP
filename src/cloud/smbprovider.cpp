@@ -1,5 +1,9 @@
-#include "smbprovider.h"
+﻿#include "smbprovider.h"
 #include "streamproxy.h"
+
+// Android uses a libsmb2 based implementation instead - see
+// smbprovider_android.cpp.
+#ifndef Q_OS_ANDROID
 
 #include <QDir>
 #include <QFile>
@@ -288,3 +292,7 @@ void SmbShareProvider::rename(const QString &remotePath, const QString &newName)
             emit errorOccurred(tr("Cannot rename: %1").arg(full));
     });
 }
+
+SmbShareProvider::~SmbShareProvider() = default;
+
+#endif // !Q_OS_ANDROID

@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QDateTime>
 #include <QMutex>
@@ -110,6 +111,15 @@ void standardTerminateHandler()
 
 QString ErrorLogger::logFilePath()
 {
+#ifdef Q_OS_ANDROID
+    // The APK's lib directory is read-only on Android; the per-app data
+    // directory is the only place a log can live.
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    QDir().mkpath(dir);
+    return QDir(dir).filePath(QStringLiteral("error.log"));
+#else
     // IMPORTANT: QCoreApplication::applicationDirPath() emits a qWarning()
     // if no QCoreApplication instance exists yet. Since this logger installs
     // its own qInstallMessageHandler(), that warning would be routed right
@@ -128,6 +138,7 @@ QString ErrorLogger::logFilePath()
         appDir = QDir::currentPath();
     }
     return QDir(appDir).filePath(QStringLiteral("error.log"));
+#endif
 }
 
 void ErrorLogger::initialize()

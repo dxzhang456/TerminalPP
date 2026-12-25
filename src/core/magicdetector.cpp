@@ -1,7 +1,8 @@
 #include "magicdetector.h"
 
+#ifndef Q_OS_ANDROID
 #include <magic.h>
-
+#endif
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -20,6 +21,26 @@
 //   2. Default libmagic compiled-in path (NULL passed to magic_load)
 // ---------------------------------------------------------------------------
 namespace {
+
+#ifdef Q_OS_ANDROID
+
+// libmagic is a desktop dependency (it needs a compiled magic.mgc database
+// shipped beside the executable). On Android the detection falls back to
+// QMimeDatabase plus the app's own content heuristics, which cover the same
+// text / image / PDF / binary classification the tab opening logic needs.
+class MagicCookie
+{
+public:
+    static MagicCookie &instance()
+    {
+        static MagicCookie inst;
+        return inst;
+    }
+    QString getMime(const QString &) { return QString(); }
+    QString getDescription(const QString &) { return QString(); }
+};
+
+#else
 
 class MagicCookie
 {
@@ -159,6 +180,8 @@ private:
     magic_t m_mimeMagic = nullptr;
     magic_t m_descMagic = nullptr;
 };
+
+#endif // !Q_OS_ANDROID
 
     // Well-known text / script / document extensions that are always text unless
     // containing binary NUL bytes.

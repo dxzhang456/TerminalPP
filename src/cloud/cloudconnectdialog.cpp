@@ -3,6 +3,7 @@
 #include "smbprovider.h"
 #include "sftpprovider.h"
 #include "ftpprovider.h"
+#include "baiduqrlogin.h"
 #include "core/i18n.h"
 
 #include <QComboBox>
@@ -21,6 +22,8 @@
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QIntValidator>
+#include <QPixmap>
+#include <QShowEvent>
 
 static QString TRc(const char *s) { return I18n::instance()->tr(QString::fromUtf8(s)); }
 
@@ -155,6 +158,42 @@ CloudConnectDialog::CloudConnectDialog(Mode mode, QWidget *parent)
     m_hint->setWordWrap(true);
     m_hint->setStyleSheet("color: gray;");
 
+    // ---- Baidu Pan: scan-to-log-in panel ----
+    // Baidu's QR login is the OAuth device-code flow: we show the QR image that
+    // Baidu hands out and poll until the phone approves it. On Android this is
+    // the primary (and only) way to sign in, so no token has to be copy-pasted.
+    m_qrBox = new QGroupBox(TRc("Baidu Pan - scan to log in"), this);
+    auto *qrRow = new QHBoxLayout();
+    m_qrImage = new QLabel(m_qrBox);
+    m_qrImage->setFixedSize(200, 200);
+    m_qrImage->setAlignment(Qt::AlignCenter);
+    m_qrImage->setFrameShape(QFrame::Box);
+    m_qrImage->setText(TRc("QR code"));
+    qrRow->addWidget(m_qrImage, 0, Qt::AlignTop);
+
+    auto *qrColumn = new QVBoxLayout();
+    m_qrStatus = new QLabel(m_qrBox);
+    m_qrStatus->setWordWrap(true);
+    m_qrRefresh = new QPushButton(TRc("Refresh QR Code"), m_qrBox);
+    qrColumn->addWidget(m_qrStatus, 1);
+    qrColumn->addWidget(m_qrRefresh, 0, Qt::AlignLeft);
+    qrColumn->addStretch(1);
+    qrRow->addLayout(qrColumn, 1);
+    m_qrBox->setLayout(qrRow);
+    m_qrBox->setVisible(false);
+
+    m_qrLogin = new BaiduQrLogin(this);
+    connect(m_qrRefresh, &QPushButton::clicked,
+            this, &CloudConnectDialog::refreshBaiduQrCode);
+    connect(m_qrLogin, &BaiduQrLogin::qrCodeReady,
+            this, &CloudConnectDialog::onQrCodeReady);
+    connect(m_qrLogin, &BaiduQrLogin::statusChanged,
+            this, &CloudConnectDialog::onQrStatus);
+    connect(m_qrLogin, &BaiduQrLogin::finished,
+            this, &CloudConnectDialog::onQrFinished);
+    connect(m_qrLogin, &BaiduQrLogin::failed,
+            this, &CloudConnectDialog::onQrFailed);
+
     // ---- Proxy group ----
     auto *proxyBox = new QGroupBox(TRc("Proxy Server (optional)"), this);
     auto *pg = new QGridLayout(proxyBox);
@@ -190,6 +229,13 @@ CloudConnectDialog::CloudConnectDialog(Mode mode, QWidget *parent)
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         applyProxyToApplication();   // apply before the provider is created/used
+        if (m_backend->currentData().toInt() == BaiduPan
+                && m_token->text().trimmed().isEmpty()) {
+            QMessageBox::information(this, TRc("Baidu Pan"),
+                TRc("Scan the QR code with the Baidu app first - the login is only "
+                    "complete once the phone approves it."));
+            return;
+        }
         accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -197,6 +243,7 @@ CloudConnectDialog::CloudConnectDialog(Mode mode, QWidget *parent)
     auto *v = new QVBoxLayout(this);
     v->addLayout(grid);
     v->addWidget(m_hint);
+    v->addWidget(m_qrBox);
     v->addWidget(proxyBox);
     v->addStretch(1);
     v->addWidget(buttons);
@@ -234,6 +281,67 @@ void CloudConnectDialog::applyProxyToApplication() const
     if (!m_proxyPass->text().isEmpty())
         proxy.setPassword(m_proxyPass->text());
     QNetworkProxy::setApplicationProxy(proxy);
+}
+
+void CloudConnectDialog::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    // Baidu: fetch a QR code as soon as the dialog becomes visible, unless a
+    // token is already present (editing an existing drive).
+    if (m_backend->currentData().toInt() == BaiduPan
+            && m_token->text().trimmed().isEmpty()
+            && !m_qrLogin->isRunning()) {
+        refreshBaiduQrCode();
+    }
+}
+
+void CloudConnectDialog::refreshBaiduQrCode()
+{
+    m_qrImage->setPixmap(QPixmap());
+    m_qrImage->setText(TRc("Requesting QR code..."));
+    m_qrStatus->setText(TRc("Contacting Baidu..."));
+    m_qrRefresh->setText(TRc("Refresh QR Code"));
+    m_qrAutoStarted = true;
+    m_qrLogin->start(m_clientId->text().trimmed(), m_secretKey->text().trimmed());
+}
+
+void CloudConnectDialog::onQrCodeReady(const QImage &image,
+                                       const QString &verificationUrl,
+                                       const QString &userCode)
+{
+    if (!image.isNull()) {
+        m_qrImage->setText(QString());
+        m_qrImage->setPixmap(QPixmap::fromImage(
+            image.scaled(m_qrImage->size(), Qt::KeepAspectRatio,
+                         Qt::SmoothTransformation)));
+    } else {
+        m_qrImage->setText(TRc("QR image unavailable"));
+    }
+    m_qrStatus->setText(TRc("Scan with the Baidu app, or open %1 and enter the code %2.")
+                            .arg(verificationUrl, userCode));
+}
+
+void CloudConnectDialog::onQrStatus(const QString &text)
+{
+    m_qrStatus->setText(text);
+}
+
+void CloudConnectDialog::onQrFinished(const QString &accessToken,
+                                      const QString &refreshToken, int expiresIn)
+{
+    Q_UNUSED(refreshToken);
+    Q_UNUSED(expiresIn);
+    m_token->setText(accessToken);
+    m_qrImage->setPixmap(QPixmap());
+    m_qrImage->setText(TRc("Authorised"));
+    m_qrStatus->setText(TRc("Login successful - click OK to connect."));
+    m_qrRefresh->setText(TRc("Scan again"));
+}
+
+void CloudConnectDialog::onQrFailed(const QString &reason)
+{
+    m_qrImage->setText(TRc("Scan QR code to log in"));
+    m_qrStatus->setText(reason);
 }
 
 void CloudConnectDialog::onLoginInBrowser()
@@ -320,10 +428,19 @@ void CloudConnectDialog::onBackendChanged(int)
     const bool isHostBased = isSftp || isFtp;   // needs Host + Port
     const bool isRest = (b == OneDrive || b == GoogleDrive || b == Dropbox || isBaidu);
 
-    // Token row + login button: REST/OAuth backends only.
-    m_tokenLabel->setVisible(isRest);
-    m_token->setVisible(isRest);
-    m_loginBtn->setVisible(isRest);
+    // Token row + login button: REST/OAuth backends only. On Android the Baidu
+    // drive signs in with the QR panel below instead of a pasted token.
+#ifdef Q_OS_ANDROID
+    const bool qrOnly = isBaidu;
+#else
+    const bool qrOnly = false;
+#endif
+    m_tokenLabel->setVisible(isRest && !qrOnly);
+    m_token->setVisible(isRest && !qrOnly);
+    m_loginBtn->setVisible(isRest && !qrOnly);
+    m_qrBox->setVisible(isBaidu);
+    if (!isBaidu)
+        m_qrLogin->cancel();
     // Client ID field: REST backends only.
     m_clientIdLabel->setVisible(isRest);
     m_clientId->setVisible(isRest);
@@ -386,16 +503,12 @@ void CloudConnectDialog::onBackendChanged(int)
         m_hint->setText(TRc("Paste a Dropbox access token, or click \"Login in Browser\"."));
         break;
     case BaiduPan:
-        m_hint->setText(TRc("Baidu: fill \"Client ID / API Key\" (AppKey) and \"Secret Key\" "
-                            "(SecretKey) from your app's details page. A built-in AppKey is "
-                            "pre-filled; enter the matching SecretKey. Click \"Login in Browser\" "
-                            "to scan the QR code; after authorizing, copy access_token from the "
-                            "redirect URL into the Access Token field, or paste a token directly.\n"
-                            "IMPORTANT: your Baidu app must have the download scope enabled. In the "
-                            "Baidu developer console open your app, enable the \"netdisk\" / "
-                            "\"\xE4\xB8\x8B\xE8\xBD\xBD\" (download) permission, and make sure the "
-                            "token is issued with scope=basic,netdisk. Without the download scope "
-                            "the dlink API returns no link and downloads fail."));
+        m_hint->setText(TRc("Baidu Pan: click \"Refresh QR Code\" if needed, then scan the "
+                            "QR code with the Baidu app on your phone and approve the login. "
+                            "The access token is obtained automatically - no copy/paste.\n"
+                            "IMPORTANT: the Baidu app registered for this API key must have the "
+                            "netdisk (\xE4\xB8\x8B\xE8\xBD\xBD) permission enabled, otherwise the "
+                            "dlink API returns no download link."));
         break;
     case WebDAV:
         m_hint->setText(TRc("Enter the WebDAV base URL (e.g. https://dav.jianguoyun.com/dav/) "

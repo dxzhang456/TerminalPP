@@ -1,4 +1,4 @@
-#include "serialdialog.h"
+﻿#include "serialdialog.h"
 #include "core/i18n.h"
 static inline QString TRc(const char *s){ return I18n::instance()->tr(QString::fromUtf8(s)); }
 
@@ -26,28 +26,28 @@ SerialDialog::SerialDialog(QWidget *parent)
     m_baud->setCurrentText("115200");
 
     m_dataBits = new QComboBox(this);
-    m_dataBits->addItem("5", QSerialPort::Data5);
-    m_dataBits->addItem("6", QSerialPort::Data6);
-    m_dataBits->addItem("7", QSerialPort::Data7);
-    m_dataBits->addItem("8", QSerialPort::Data8);
+    m_dataBits->addItem("5", TpSerial::Data5);
+    m_dataBits->addItem("6", TpSerial::Data6);
+    m_dataBits->addItem("7", TpSerial::Data7);
+    m_dataBits->addItem("8", TpSerial::Data8);
     m_dataBits->setCurrentText("8");
 
     m_parity = new QComboBox(this);
-    m_parity->addItem(TRc("None"),  QSerialPort::NoParity);
-    m_parity->addItem(TRc("Even"),  QSerialPort::EvenParity);
-    m_parity->addItem(TRc("Odd"),   QSerialPort::OddParity);
-    m_parity->addItem(TRc("Mark"),  QSerialPort::MarkParity);
-    m_parity->addItem(TRc("Space"), QSerialPort::SpaceParity);
+    m_parity->addItem(TRc("None"),  TpSerial::NoParity);
+    m_parity->addItem(TRc("Even"),  TpSerial::EvenParity);
+    m_parity->addItem(TRc("Odd"),   TpSerial::OddParity);
+    m_parity->addItem(TRc("Mark"),  TpSerial::MarkParity);
+    m_parity->addItem(TRc("Space"), TpSerial::SpaceParity);
 
     m_stopBits = new QComboBox(this);
-    m_stopBits->addItem("1",   QSerialPort::OneStop);
-    m_stopBits->addItem("1.5", QSerialPort::OneAndHalfStop);
-    m_stopBits->addItem("2",   QSerialPort::TwoStop);
+    m_stopBits->addItem("1",   TpSerial::OneStop);
+    m_stopBits->addItem("1.5", TpSerial::OneAndHalfStop);
+    m_stopBits->addItem("2",   TpSerial::TwoStop);
 
     m_flow = new QComboBox(this);
-    m_flow->addItem(TRc("None"),         QSerialPort::NoFlowControl);
-    m_flow->addItem(TRc("RTS/CTS"),      QSerialPort::HardwareControl);
-    m_flow->addItem(TRc("XON/XOFF"),     QSerialPort::SoftwareControl);
+    m_flow->addItem(TRc("None"),         TpSerial::NoFlowControl);
+    m_flow->addItem(TRc("RTS/CTS"),      TpSerial::HardwareControl);
+    m_flow->addItem(TRc("XON/XOFF"),     TpSerial::SoftwareControl);
 
     m_lineEnding = new QComboBox(this);
     m_lineEnding->addItems({"CR", "LF", "CRLF", "None"});
@@ -96,10 +96,10 @@ SerialConfig SerialDialog::config() const
     SerialConfig c;
     c.portName = m_port->currentText().trimmed();
     c.baudRate = m_baud->currentText().toInt();
-    c.dataBits = static_cast<QSerialPort::DataBits>(m_dataBits->currentData().toInt());
-    c.parity   = static_cast<QSerialPort::Parity>(m_parity->currentData().toInt());
-    c.stopBits = static_cast<QSerialPort::StopBits>(m_stopBits->currentData().toInt());
-    c.flow     = static_cast<QSerialPort::FlowControl>(m_flow->currentData().toInt());
+    c.dataBits = static_cast<TpSerial::DataBits>(m_dataBits->currentData().toInt());
+    c.parity   = static_cast<TpSerial::Parity>(m_parity->currentData().toInt());
+    c.stopBits = static_cast<TpSerial::StopBits>(m_stopBits->currentData().toInt());
+    c.flow     = static_cast<TpSerial::FlowControl>(m_flow->currentData().toInt());
     c.lineEnding = m_lineEnding->currentText();
     c.localEcho = m_localEcho->isChecked();
     return c;

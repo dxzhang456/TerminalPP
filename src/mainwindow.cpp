@@ -247,8 +247,10 @@ void MainWindow::createMenus()
     m_fileMenu->addSeparator();
     m_fileMenu->addAction(TR("&Print..."), QKeySequence::Print, this, &MainWindow::printFile);
     m_fileMenu->addSeparator();
+#ifndef Q_OS_ANDROID
     m_fileMenu->addAction(TR("File &Associations..."), this, &MainWindow::manageFileAssociations);
     m_fileMenu->addSeparator();
+#endif
     m_fileMenu->addAction(TR("&Close Tab"), QKeySequence("Ctrl+W"), this, &MainWindow::closeCurrentTab);
     m_fileMenu->addAction(TR("E&xit"), QKeySequence("Ctrl+Q"), this, &MainWindow::close);
 
@@ -563,6 +565,12 @@ void MainWindow::rebuildCloudMenu()
     m_actShareFolder->setCheckable(true);
     connect(m_actShareFolder, &QAction::toggled,
             this, &MainWindow::toggleShareFolder);
+#ifdef Q_OS_ANDROID
+    // Publishing an SMB share is a Windows-only capability (`net share` +
+    // UAC elevation); Android has no equivalent, so the entry is hidden
+    // rather than shown as a dead toggle.
+    m_actShareFolder->setVisible(false);
+#endif
 
     refreshHostActionLabels();    // fills in text/tooltips from the settings
     refreshHostToggleStates();    // ticks the checkbox if the share is live
@@ -1906,15 +1914,15 @@ static void convertSerial(const SerialSessionConfig &c, SerialConfig &out)
 {
     out.portName = c.portName;
     out.baudRate = c.baudRate;
-    out.dataBits = static_cast<QSerialPort::DataBits>(c.dataBits);
-    out.parity = (c.parity == "Even")  ? QSerialPort::EvenParity :
-                 (c.parity == "Odd")   ? QSerialPort::OddParity  :
-                 (c.parity == "Mark")  ? QSerialPort::MarkParity :
-                 (c.parity == "Space") ? QSerialPort::SpaceParity: QSerialPort::NoParity;
-    out.stopBits = (c.stopBits == "2")   ? QSerialPort::TwoStop :
-                   (c.stopBits == "1.5") ? QSerialPort::OneAndHalfStop : QSerialPort::OneStop;
-    out.flow = (c.flow == "RTS-CTS")  ? QSerialPort::HardwareControl :
-               (c.flow == "XON-XOFF") ? QSerialPort::SoftwareControl : QSerialPort::NoFlowControl;
+    out.dataBits = static_cast<TpSerial::DataBits>(c.dataBits);
+    out.parity = (c.parity == "Even")  ? TpSerial::EvenParity :
+                 (c.parity == "Odd")   ? TpSerial::OddParity  :
+                 (c.parity == "Mark")  ? TpSerial::MarkParity :
+                 (c.parity == "Space") ? TpSerial::SpaceParity: TpSerial::NoParity;
+    out.stopBits = (c.stopBits == "2")   ? TpSerial::TwoStop :
+                   (c.stopBits == "1.5") ? TpSerial::OneAndHalfStop : TpSerial::OneStop;
+    out.flow = (c.flow == "RTS-CTS")  ? TpSerial::HardwareControl :
+               (c.flow == "XON-XOFF") ? TpSerial::SoftwareControl : TpSerial::NoFlowControl;
     out.lineEnding = c.lineEnding;
     out.localEcho = c.localEcho;
 }
@@ -1924,14 +1932,14 @@ static void convertSerialBack(const SerialConfig &c, SerialSessionConfig &out)
     out.portName = c.portName;
     out.baudRate = c.baudRate;
     out.dataBits = static_cast<int>(c.dataBits);
-    out.parity = (c.parity == QSerialPort::EvenParity)  ? "Even"  :
-                 (c.parity == QSerialPort::OddParity)   ? "Odd"   :
-                 (c.parity == QSerialPort::MarkParity)  ? "Mark"  :
-                 (c.parity == QSerialPort::SpaceParity) ? "Space" : "None";
-    out.stopBits = (c.stopBits == QSerialPort::TwoStop)         ? "2"   :
-                   (c.stopBits == QSerialPort::OneAndHalfStop)  ? "1.5" : "1";
-    out.flow = (c.flow == QSerialPort::HardwareControl) ? "RTS-CTS"  :
-               (c.flow == QSerialPort::SoftwareControl) ? "XON-XOFF" : "None";
+    out.parity = (c.parity == TpSerial::EvenParity)  ? "Even"  :
+                 (c.parity == TpSerial::OddParity)   ? "Odd"   :
+                 (c.parity == TpSerial::MarkParity)  ? "Mark"  :
+                 (c.parity == TpSerial::SpaceParity) ? "Space" : "None";
+    out.stopBits = (c.stopBits == TpSerial::TwoStop)         ? "2"   :
+                   (c.stopBits == TpSerial::OneAndHalfStop)  ? "1.5" : "1";
+    out.flow = (c.flow == TpSerial::HardwareControl) ? "RTS-CTS"  :
+               (c.flow == TpSerial::SoftwareControl) ? "XON-XOFF" : "None";
     out.lineEnding = c.lineEnding;
     out.localEcho = c.localEcho;
 }

@@ -1,6 +1,7 @@
-#include "pdf/pdftab.h"
+﻿#include "pdf/pdftab.h"
 #include "core/i18n.h"
 #include "core/iconfactory.h"
+#include "core/qtcompat.h"
 
 #include <QBuffer>
 #include <QColorDialog>
@@ -941,7 +942,7 @@ QImage renderWatermarkToImage(const QString &text, double pageWpts, double pageH
     // Y axis — that mirror would otherwise turn the (correctly oriented)
     // horizontal text upside-down. Pre-flip vertically here so the on-page
     // result reads the right way up for every direction.
-    return img.flipped(Qt::Vertical);
+    return tpFlipped(img, Qt::Vertical);
 }
 
 // Ask the user for the watermark direction and return the rotation angle in

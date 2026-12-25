@@ -30,6 +30,7 @@ class SmbShareProvider : public CloudProvider
     Q_OBJECT
 public:
     explicit SmbShareProvider(QObject *parent = nullptr) : CloudProvider(parent) {}
+    ~SmbShareProvider() override;
 
     // basePath like "\\\\server\\share" (Windows) or "/mnt/server/share" (an
     // already-mounted Samba share on Linux). user/pass are accepted for
@@ -59,6 +60,16 @@ private:
     QString absPath(const QString &relPath) const;
     QString m_base, m_user, m_pass;
     bool m_cancel = false;   // set by cancelTransfers(); polled by copy loops
+
+#ifdef Q_OS_ANDROID
+    // Android has no SMB filesystem in the OS, so the provider talks SMB2/3
+    // through libsmb2 (see smbprovider_android.cpp). The state is opaque here
+    // to keep the libsmb2 headers out of the shared header.
+    struct AndroidState;
+    AndroidState *m_state = nullptr;
+    // Returns the connected smb2_context* (void* so the header stays clean).
+    void *androidEnsureContext(QString &err);
+#endif
 };
 
 #endif // SMBPROVIDER_H

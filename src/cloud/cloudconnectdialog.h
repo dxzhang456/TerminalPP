@@ -2,6 +2,7 @@
 #define CLOUDCONNECTDIALOG_H
 
 #include <QDialog>
+#include <QImage>
 #include <QString>
 
 #include "clouddrivestore.h"
@@ -10,7 +11,9 @@ class QComboBox;
 class QLineEdit;
 class QLabel;
 class QPushButton;
+class QGroupBox;
 class CloudProvider;
+class BaiduQrLogin;
 
 // Dialog to pick a cloud backend and supply its credentials, then build a
 // ready-to-use CloudProvider instance.
@@ -51,10 +54,22 @@ public:
     // (QNetworkProxy::setApplicationProxy). Also called from a loaded config.
     void applyProxyToApplication() const;
 
+protected:
+    void showEvent(QShowEvent *event) override;
+
 private slots:
     void onBackendChanged(int index);
     void onLoginInBrowser();   // open provider OAuth page to obtain a token
     void onProxyTypeChanged(int index);
+
+    // Baidu QR ("scan to log in") handling.
+    void refreshBaiduQrCode();
+    void onQrCodeReady(const QImage &image, const QString &verificationUrl,
+                       const QString &userCode);
+    void onQrStatus(const QString &text);
+    void onQrFinished(const QString &accessToken, const QString &refreshToken,
+                      int expiresIn);
+    void onQrFailed(const QString &reason);
 
 private:
     Mode m_mode = ModeCloud;
@@ -85,6 +100,14 @@ private:
     QLabel *m_keyPathLabel = nullptr;
     QLabel *m_hint = nullptr;
     QPushButton *m_loginBtn = nullptr;  // "Login in Browser" (OAuth)
+
+    // Baidu QR-code login panel (scan with the Baidu app).
+    QGroupBox *m_qrBox = nullptr;
+    QLabel *m_qrImage = nullptr;
+    QLabel *m_qrStatus = nullptr;
+    QPushButton *m_qrRefresh = nullptr;
+    BaiduQrLogin *m_qrLogin = nullptr;
+    bool m_qrAutoStarted = false;
 
     // Proxy controls.
     QComboBox *m_proxyType = nullptr;   // None / HTTP / SOCKS5

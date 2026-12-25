@@ -16,6 +16,9 @@
 #include "core/cliphistory.h"
 #include "core/errorlogger.h"
 #include "cloud/cloudprovider.h"
+#ifdef Q_OS_ANDROID
+#include "android/androidintent.h"
+#endif
 
 // ---------------------------------------------------------------------------
 // Single-instance plumbing.
@@ -126,6 +129,15 @@ int main(int argc, char *argv[])
 
     MainWindow window;
     window.show();
+
+#ifdef Q_OS_ANDROID
+    // "Open with Terminal++": the activity copies the incoming content:// URIs
+    // into the app cache and hands us real paths, which are opened exactly like
+    // command-line arguments on the desktop build.
+    QObject::connect(AndroidIntentRelay::instance(), &AndroidIntentRelay::filesReceived,
+                     &window, &MainWindow::raiseAndOpenFiles);
+    AndroidIntentRelay::instance()->drainPendingFiles();
+#endif
 
     // Become the primary instance: listen for future launches and open the
     // files they forward as new tabs in THIS window.
