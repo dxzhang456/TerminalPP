@@ -7,6 +7,7 @@
 #include <QList>
 #include <QPointer>
 #include <functional>
+#include <memory>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -132,7 +133,31 @@ public:
     void makeDir(const QString &remoteDir, const QString &name) override;
     void remove(const QString &remotePath) override;
     void rename(const QString &remotePath, const QString &newName) override;
+    // Cancelling also stops a chunked upload's retry chain; the partial upload
+    // session is kept on disk so a later retry resumes instead of restarting.
+    void cancelTransfers() override;
 private:
+    struct UploadJob;
+
+    // Chunked, resumable upload pipeline: precreate -> superfile2(*) -> create.
+    // Each part is one request of at most 4 MB, retried on its own, so a
+    // dropped connection costs one part instead of the whole file.
+    void precreateUpload(const std::shared_ptr<UploadJob> &job);
+    void uploadNextPart(const std::shared_ptr<UploadJob> &job);
+    void createUpload(const std::shared_ptr<UploadJob> &job);
+    void finishUpload(const std::shared_ptr<UploadJob> &job, const QString &error);
+
+    // Resume bookkeeping: one small JSON file per (path, size, content) under
+    // AppData/baidu_uploads holding the uploadid plus the finished part indexes.
+    QString resumeFilePath(const std::shared_ptr<UploadJob> &job) const;
+    bool     loadResume(const std::shared_ptr<UploadJob> &job) const;
+    void     saveResume(const std::shared_ptr<UploadJob> &job) const;
+    void     clearResume(const std::shared_ptr<UploadJob> &job) const;
+
+    // Bumped by cancelTransfers(); running uploads compare it to their own
+    // snapshot to tell a user Cancel apart from one of our own timeouts.
+    int m_cancelSeq = 0;
+
     // Resolve a file's temporary download link (dlink) from its fs_id, then
     // invoke `onDlink(url)`. Baidu needs the fs_id, not the path.
     //

@@ -106,6 +106,17 @@ fi
 
 export PATH="$TC_PREFIX/bin:/usr/bin:/bin"
 
+# windres shells out to "gcc -E" through _popen(), and the MSVCRT _popen()
+# needs COMSPEC to spawn that command. When this script is started from a
+# non-Windows shell (Git Bash, an IDE task runner, a CI wrapper) COMSPEC is
+# often empty; windres then dies with "can't popen ... gcc -E" and produces
+# no resource object, so the exe is linked WITHOUT its icon and Explorer
+# shows a blank / generic icon. Always provide a usable COMSPEC.
+if [ -z "${COMSPEC:-}" ] || [ ! -f "$(cygpath -u "$COMSPEC" 2>/dev/null)" ]; then
+    COMSPEC="$(cygpath -w /c/Windows/System32/cmd.exe 2>/dev/null || echo 'C:\Windows\System32\cmd.exe')"
+fi
+export COMSPEC
+
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$PROJ/src"
 OUT="$PROJ/build${DIST_SUFFIX}"
@@ -118,13 +129,8 @@ RCC="$TC_PREFIX/share/qt6/bin/rcc.exe"
 
 # ---- clean (if requested) --------------------------------------------------
 if [ "$DO_CLEAN" = "1" ]; then
-    echo "[clean] removing $OUT and $DIST (keeping dist/android)"
-    rm -rf "$OUT"
-    # dist/ also holds the Android APKs produced by android/build-android.sh;
-    # keep that sub-directory so a desktop rebuild never deletes them.
-    if [ -d "$DIST" ]; then
-        find "$DIST" -mindepth 1 -maxdepth 1 ! -name android -exec rm -rf {} + 2>/dev/null || true
-    fi
+    echo "[clean] removing $OUT and $DIST"
+    rm -rf "$OUT" "$DIST"
 fi
 if [ "$DO_COMPILE" = "0" ]; then
     echo "DONE (clean only)."
@@ -164,10 +170,7 @@ echo "[1/4] moc"
 # NOTE: src/pdf/pdfium.{h,cpp} is a plain (non-QObject) class, so it needs no
 # moc entry — it is picked up automatically by the "$SRC"/pdf/*.cpp glob in
 # the compile step.
-# src/android/* is Android-only (built by android/CMakeLists.txt); its QObject
-# headers must not be moc'd here or the linker would miss their .cpp bodies.
-HEADERS=$(grep -lE 'Q_OBJECT|Q_GADGET' \
-            $(find "$SRC" -name '*.h' -not -path "$SRC/android/*") 2>/dev/null || true)
+HEADERS=$(grep -lE 'Q_OBJECT|Q_GADGET' $(find "$SRC" -name '*.h') 2>/dev/null || true)
 for h in $HEADERS; do
     out="$OUT/moc/moc_$(basename "$h" .h).cpp"
     if newer_than "$h" "$out"; then
@@ -176,16 +179,18 @@ for h in $HEADERS; do
 done
 
 # Some .cpp files declare inline Q_OBJECT classes and include their own moc.
-# The generated file always goes to $OUT/moc (which is on the include path) so
-# the source tree stays free of moc output — a stale source-tree .moc generated
-# by a different Qt version would otherwise be picked up by another build (for
-# example the Android one).
+# Quoted includes use the source directory as before. Angle includes use the
+# build include path so a stale generated source-tree file cannot shadow them.
 INLINE_MOC_CPPS=$(grep -rlnE '^[[:space:]]*#[[:space:]]*include[[:space:]]+["<][^">]+\.moc[">]' "$SRC" 2>/dev/null || true)
 for cpp in $INLINE_MOC_CPPS; do
     base="$(basename "$cpp" .cpp)"
-    mocout="$OUT/moc/$base.moc"
+    dir="$(dirname "$cpp")"
+    mocout="$dir/$base.moc"
+    if grep -Eq "^[[:space:]]*#[[:space:]]*include[[:space:]]+<$base\.moc>" "$cpp"; then
+        mocout="$OUT/moc/$base.moc"
+    fi
     if newer_than "$cpp" "$mocout"; then
-        "$MOC" $MOCFLAGS $INCS "$cpp" -o "$mocout" -I"$SRC" -I"$(dirname "$cpp")"
+        "$MOC" $MOCFLAGS $INCS "$cpp" -o "$mocout" -I"$SRC" -I"$dir"
     fi
 done
 
@@ -208,10 +213,20 @@ if [ ! -x "$WINDRES" ]; then
     # the plain name is absent.
     [ -x "$TC_PREFIX/bin/llvm-windres.exe" ] && WINDRES="$TC_PREFIX/bin/llvm-windres.exe"
 fi
+ICO_IMAGE="$PROJ/resources/icon.ico"
 if [ -f "$ICO_RC" ] && [ -x "$WINDRES" ]; then
-    if newer_than "$ICO_RC" "$ICO_RES"; then
-        "$WINDRES" -i "$ICO_RC" -o "$ICO_RES" --output-format=coff 2>/dev/null || true
+    if newer_than "$ICO_RC" "$ICO_RES" || newer_than "$ICO_IMAGE" "$ICO_RES"; then
+        rm -f "$ICO_RES"
+        # -I resources/ because app.rc references "icon.ico" by bare name.
+        # NEVER swallow the error here: a missing object silently produces an
+        # icon-less exe.
+        if ! "$WINDRES" -I "$PROJ/resources" -i "$ICO_RC" -o "$ICO_RES" \
+                --output-format=coff; then
+            echo "WARNING: windres failed - TerminalPP.exe will have NO icon."
+        fi
     fi
+else
+    echo "WARNING: no app.rc/windres - TerminalPP.exe will have NO icon."
 fi
 
 # ---- 3) compile + link ------------------------------------------------------

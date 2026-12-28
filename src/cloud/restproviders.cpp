@@ -15,6 +15,10 @@
 #include <QXmlStreamReader>
 #include <QCryptographicHash>
 #include <QTimer>
+#include <QDir>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <memory>
 
 // ===========================================================================
 //  RestCloudBase
@@ -802,169 +806,529 @@ void BaiduPanProvider::resolveStreamUrl(const QString &remotePath)
     }, [this, remotePath](const QString &message) { emit streamFailed(remotePath, message); });
 }
 
+// ---------------------------------------------------------------------------
+//  Chunked, resumable upload.
+//
+//  Baidu rejects a request whose body exceeds the per-part limit (4 MB for a
+//  regular account, 16/32 MB for members) and routinely drops a request that
+//  stays open for minutes. Posting a whole large file as a single partseq=0
+//  therefore always dies part-way — that is the "upload keeps disconnecting"
+//  symptom. The supported flow is:
+//
+//      precreate(block_list of every part)  -> uploadid
+//      superfile2(partseq=i) for each missing part
+//      create(uploadid, block_list)
+//
+//  Every part is retried on its own (exponential backoff), so a dropped
+//  connection costs one 4 MB part instead of the whole file. The uploadid plus
+//  the finished part indexes are persisted under AppData/baidu_uploads, so an
+//  interrupted upload resumes where it stopped — including after a restart.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr qint64 kBaiduPartSize     = 4 * 1024 * 1024;   // per-part cap (regular account)
+constexpr int    kBaiduPartTries    = 6;                 // retry budget per part
+constexpr int    kBaiduMetaTries    = 3;                 // retry budget for precreate/create
+constexpr int    kBaiduMetaTimeout  = 30000;             // ms, metadata requests
+constexpr int    kBaiduPartTimeout  = 300000;            // ms, one 4 MB part on a slow uplink
+
+qint64 baiduPartLength(qint64 size, qint64 partSize, int index)
+{
+    if (size <= 0)
+        return 0;
+    return qMin(partSize, size - qint64(index) * partSize);
+}
+} // namespace
+
+struct BaiduPanProvider::UploadJob
+{
+    QString localPath;
+    QString remoteDir;
+    QString remotePath;
+
+    qint64  size = 0;
+    qint64  partSize = kBaiduPartSize;
+    QVector<QByteArray> partMd5;   // md5 of every part, in order
+    QVector<bool>       partDone;  // part already accepted by the server
+    QByteArray signature;          // hash of partMd5; validates a resume file
+
+    QString uploadId;
+    qint64  bytesDone = 0;         // bytes of the parts that are done
+
+    int  partTries = 0;
+    int  metaTries = 0;
+    bool restarted = false;        // precreate re-issued after an expired uploadid
+    bool finished  = false;        // terminal signal already emitted
+    int  cancelSeq = 0;            // m_cancelSeq when this job started
+};
+
+QString BaiduPanProvider::resumeFilePath(const std::shared_ptr<UploadJob> &job) const
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                        + QStringLiteral("/baidu_uploads");
+    QDir().mkpath(dir);
+    const QString key = QCryptographicHash::hash(
+        (job->remotePath + QLatin1Char('|') + QString::number(job->size)
+         + QLatin1Char('|') + QString::fromLatin1(job->signature.toHex())).toUtf8(),
+        QCryptographicHash::Md5).toHex();
+    return dir + QLatin1Char('/') + key + QStringLiteral(".json");
+}
+
+void BaiduPanProvider::saveResume(const std::shared_ptr<UploadJob> &job) const
+{
+    if (job->uploadId.isEmpty())
+        return;
+    QJsonArray done;
+    for (int i = 0; i < job->partDone.size(); ++i)
+        if (job->partDone[i])
+            done.append(i);
+    if (done.isEmpty())
+        return;                     // nothing worth resuming yet
+
+    QJsonObject o;
+    o["version"]    = 1;
+    o["remotePath"] = job->remotePath;
+    o["localPath"]  = job->localPath;
+    o["size"]       = job->size;
+    o["partSize"]   = job->partSize;
+    o["signature"]  = QString::fromLatin1(job->signature.toHex());
+    o["uploadId"]   = job->uploadId;
+    o["done"]       = done;
+
+    QSaveFile f(resumeFilePath(job));
+    if (!f.open(QIODevice::WriteOnly))
+        return;
+    f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+    f.commit();
+}
+
+bool BaiduPanProvider::loadResume(const std::shared_ptr<UploadJob> &job) const
+{
+    QFile f(resumeFilePath(job));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    // The saved session is only valid for this exact content and destination.
+    if (o.value("remotePath").toString() != job->remotePath
+        || o.value("size").toVariant().toLongLong() != job->size
+        || o.value("partSize").toVariant().toLongLong() != job->partSize
+        || o.value("signature").toString() != QString::fromLatin1(job->signature.toHex()))
+        return false;
+    const QString uploadId = o.value("uploadId").toString();
+    if (uploadId.isEmpty())
+        return false;
+
+    job->uploadId = uploadId;
+    for (const QJsonValue &v : o.value("done").toArray()) {
+        const int i = v.toInt(-1);
+        if (i < 0 || i >= job->partDone.size() || job->partDone[i])
+            continue;
+        job->partDone[i] = true;
+        job->bytesDone += baiduPartLength(job->size, job->partSize, i);
+    }
+    return true;
+}
+
+void BaiduPanProvider::clearResume(const std::shared_ptr<UploadJob> &job) const
+{
+    QFile::remove(resumeFilePath(job));
+}
+
+void BaiduPanProvider::cancelTransfers()
+{
+    // Invalidates every running job's snapshot: the aborted replies then stay
+    // silent instead of being mistaken for a failed part and retried.
+    ++m_cancelSeq;
+    RestCloudBase::cancelTransfers();
+}
+
 void BaiduPanProvider::upload(const QString &localPath, const QString &remoteDir)
 {
-    // Baidu Pan uses the xpan 3-step upload: precreate -> superfile2 -> create.
-    // The old PCS "method=upload" endpoint returns "forbidden" for modern
-    // OpenAPI tokens, so we implement the supported flow here (single block;
-    // works for files up to the per-block size, which is ample for typical use).
-    const QString name = QFileInfo(localPath).fileName();
-    QString dir = remoteDir.isEmpty() ? "/" : remoteDir;
-    if (!dir.endsWith('/')) dir += '/';
-    QString remotePath = dir + name;
+    auto job = std::make_shared<UploadJob>();
+    job->localPath = localPath;
+    job->remoteDir = remoteDir;
+    job->cancelSeq = m_cancelSeq;
+
+    QString dir = remoteDir.isEmpty() ? QStringLiteral("/") : remoteDir;
+    if (!dir.endsWith('/'))
+        dir += '/';
+    job->remotePath = dir + QFileInfo(localPath).fileName();
     // Collapse any accidental double slashes (e.g. root "/" + "/folder/file"
     // produced "//folder/file"), which Baidu's xpan API rejects as an invalid
     // path and reports via an empty uploadid at precreate.
-    while (remotePath.contains("//"))
-        remotePath.replace("//", "/");
+    while (job->remotePath.contains("//"))
+        job->remotePath.replace("//", "/");
 
     QFile f(localPath);
     if (!f.open(QIODevice::ReadOnly)) {
         emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
         return;
     }
-    const qint64 size = f.size();
-    QCryptographicHash hash(QCryptographicHash::Md5);
-    QByteArray hashChunk;
-    while (!(hashChunk = f.read(256 * 1024)).isEmpty())
-        hash.addData(hashChunk);
-    if (f.error() != QFile::NoError) {
-        emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
-        return;
+    job->size = f.size();
+
+    // Hash every part up front: precreate needs the md5 of *each* part, not of
+    // the whole file. A single whole-file md5 makes Baidu expect one giant
+    // part, so create() later fails (or the file lands corrupted).
+    QCryptographicHash signature(QCryptographicHash::Md5);
+    if (job->size <= 0) {
+        const QByteArray emptyMd5 =
+            QCryptographicHash::hash(QByteArray(), QCryptographicHash::Md5).toHex();
+        job->partMd5.append(emptyMd5);
+        signature.addData(emptyMd5);
     }
-    const QByteArray md5 = hash.result().toHex();
-
-    // ---- step 1: precreate ----
-    QUrl pre("https://pan.baidu.com/rest/2.0/xpan/file");
-    QUrlQuery pq; pq.addQueryItem("method", "precreate");
-    pq.addQueryItem("access_token", m_token);
-    pre.setQuery(pq);
-    QUrlQuery preForm;
-    preForm.addQueryItem("path", remotePath);
-    preForm.addQueryItem("size", QString::number(size));
-    preForm.addQueryItem("isdir", "0");
-    preForm.addQueryItem("autoinit", "1");
-    preForm.addQueryItem("rtype", "3");
-    preForm.addQueryItem("block_list", QString("[\"%1\"]").arg(QString::fromUtf8(md5)));
-    QNetworkRequest preReq(pre);
-    preReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-    QNetworkReply *preReply = m_net->post(preReq, preForm.toString(QUrl::FullyEncoded).toUtf8());
-    connect(preReply, &QNetworkReply::finished, this,
-            [this, preReply, md5, remotePath, localPath, remoteDir, size]() {
-        if (preReply->error() != QNetworkReply::NoError) {
-            emit errorOccurred(preReply->errorString());
-            preReply->deleteLater();
-            return;
+    qint64 left = job->size;
+    while (left > 0) {
+        const qint64 want = qMin(job->partSize, left);
+        QByteArray part;
+        while (part.size() < int(want)) {
+            const QByteArray more = f.read(want - part.size());
+            if (more.isEmpty())
+                break;
+            part.append(more);
         }
-        const QByteArray preRaw = preReply->readAll();
-        QJsonObject o = QJsonDocument::fromJson(preRaw).object();
-        preReply->deleteLater();
-        const QString uploadid = o.value("uploadid").toString();
-        const int preErrno = o.value("errno").toInt(0);
-        if (uploadid.isEmpty()) {
-            // Surface Baidu's actual errno so the failure is diagnosable.
-            // Common causes:
-            //   -6     : access_token invalid / missing the "netdisk" scope
-            //   2 / 31034 : parameter error or request-rate limit
-            //   111    : token expired
-            // errno == 0 but empty uploadid can also mean the file already
-            // exists identically (rapid-upload) — in that case Baidu returns
-            // return_type==2 and the file is already there, so treat it as a
-            // successful upload rather than an error.
-            if (preErrno == 0 && o.value("return_type").toInt() == 2) {
-                emit uploadFinished(localPath, remoteDir);
-                return;
-            }
-            emit errorOccurred(tr("Baidu Pan upload precreate failed (errno=%1). "
-                "Check that the access_token has the \"netdisk\" scope and that "
-                "the target folder exists and your app allows uploads.")
-                .arg(preErrno));
-            return;
-        }
-
-        // ---- step 2: superfile2 (upload the single block) ----
-        QUrl sf("https://d.pcs.baidu.com/rest/2.0/pcs/superfile2");
-        QUrlQuery sq;
-        sq.addQueryItem("method", "upload");
-        sq.addQueryItem("access_token", m_token);
-        sq.addQueryItem("type", "tmpfile");
-        sq.addQueryItem("path", remotePath);
-        sq.addQueryItem("uploadid", uploadid);
-        sq.addQueryItem("partseq", "0");
-        sf.setQuery(sq);
-
-        QNetworkRequest sfReq(sf);
-        sfReq.setRawHeader("User-Agent", "pan.baidu.com");
-        auto *body = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-        auto *uploadFile = new QFile(localPath, body);
-        if (!uploadFile->open(QIODevice::ReadOnly)) {
-            delete body;
+        if (part.size() != int(want)) {
             emit errorOccurred(tr("Cannot read local file: %1").arg(localPath));
             return;
         }
-        QHttpPart filePart;
-        filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                           QVariant("form-data; name=\"file\"; filename=\"file\""));
-        filePart.setHeader(QNetworkRequest::ContentTypeHeader,
-                           QVariant("application/octet-stream"));
-        filePart.setBodyDevice(uploadFile);
-        body->append(filePart);
-        QNetworkReply *sfReply = m_net->post(sfReq, body);
-        body->setParent(sfReply);
-        trackReply(sfReply);
-        connect(sfReply, &QNetworkReply::uploadProgress, this,
-                [this, localPath](qint64 s, qint64 t) { emit uploadProgress(localPath, s, t); });
-        connect(sfReply, &QNetworkReply::finished, this,
-                [this, sfReply, md5, remotePath, localPath, remoteDir, uploadid, size]() {
-            untrackReply(sfReply);
-            if (sfReply->error() != QNetworkReply::NoError) {
-                emit errorOccurred(sfReply->errorString());
-                sfReply->deleteLater();
+        const QByteArray md5 =
+            QCryptographicHash::hash(part, QCryptographicHash::Md5).toHex();
+        job->partMd5.append(md5);
+        signature.addData(md5);
+        left -= want;
+    }
+    f.close();
+    job->signature = signature.result();
+    job->partDone = QVector<bool>(job->partMd5.size(), false);
+
+    emit uploadProgress(localPath, 0, job->size);
+
+    // Continue an upload that was interrupted earlier (same file, same target,
+    // same content) instead of re-sending everything from part 0.
+    if (loadResume(job))
+        uploadNextPart(job);
+    else
+        precreateUpload(job);
+}
+
+void BaiduPanProvider::precreateUpload(const std::shared_ptr<UploadJob> &job)
+{
+    if (job->cancelSeq != m_cancelSeq || job->finished)
+        return;
+
+    QUrl url("https://pan.baidu.com/rest/2.0/xpan/file");
+    QUrlQuery q;
+    q.addQueryItem("method", "precreate");
+    q.addQueryItem("access_token", m_token);
+    url.setQuery(q);
+
+    QJsonArray blocks;
+    for (const QByteArray &md5 : job->partMd5)
+        blocks.append(QString::fromLatin1(md5));
+
+    QUrlQuery form;
+    form.addQueryItem("path", job->remotePath);
+    form.addQueryItem("size", QString::number(job->size));
+    form.addQueryItem("isdir", "0");
+    form.addQueryItem("autoinit", "1");
+    form.addQueryItem("rtype", "3");
+    form.addQueryItem("block_list",
+        QString::fromUtf8(QJsonDocument(blocks).toJson(QJsonDocument::Compact)));
+
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader,
+                  "application/x-www-form-urlencoded");
+    req.setTransferTimeout(kBaiduMetaTimeout);
+    QNetworkReply *reply = m_net->post(req, form.toString(QUrl::FullyEncoded).toUtf8());
+    trackReply(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, job]() {
+        untrackReply(reply);
+        const auto netError   = reply->error();
+        const QString netText = reply->errorString();
+        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+
+        if (netError == QNetworkReply::OperationCanceledError && m_cancelSeq != job->cancelSeq)
+            return;                 // user cancel: keep the resume file, stay silent
+        if (job->finished)
+            return;
+
+        if (netError != QNetworkReply::NoError) {
+            if (job->metaTries < kBaiduMetaTries) {
+                ++job->metaTries;
+                QTimer::singleShot(1500 * job->metaTries, this,
+                                   [this, job]() { precreateUpload(job); });
                 return;
             }
-            sfReply->deleteLater();
+            finishUpload(job, tr("Baidu Pan upload precreate failed: %1 (HTTP %2).")
+                                  .arg(netText).arg(http));
+            return;
+        }
 
-            // ---- step 3: create (commit the file) ----
-            QUrl cr("https://pan.baidu.com/rest/2.0/xpan/file");
-            QUrlQuery cq; cq.addQueryItem("method", "create");
-            cq.addQueryItem("access_token", m_token);
-            cr.setQuery(cq);
-            QUrlQuery crForm;
-            crForm.addQueryItem("path", remotePath);
-            crForm.addQueryItem("size", QString::number(size));
-            crForm.addQueryItem("isdir", "0");
-            crForm.addQueryItem("rtype", "3");
-            crForm.addQueryItem("uploadid", uploadid);
-            crForm.addQueryItem("block_list", QString("[\"%1\"]").arg(QString::fromUtf8(md5)));
-            QNetworkRequest crReq(cr);
-            crReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-            QNetworkReply *crReply = m_net->post(crReq, crForm.toString(QUrl::FullyEncoded).toUtf8());
-            connect(crReply, &QNetworkReply::finished, this,
-                    [this, crReply, localPath, remoteDir, remotePath]() {
-                QJsonObject r = QJsonDocument::fromJson(crReply->readAll()).object();
-                const int errno_ = r.value("errno").toInt(0);
-                if (crReply->error() != QNetworkReply::NoError)
-                    emit errorOccurred(crReply->errorString());
-                else if (errno_ != 0)
-                    emit errorOccurred(tr("Baidu Pan create failed (errno=%1).").arg(errno_));
-                else {
-                    // Cache the new file's fs_id straight from the create
-                    // response so an immediate download works without first
-                    // refreshing the folder (this is what previously failed
-                    // with "fs_id unknown / no dlink").
-                    const qint64 newFsId = r.value("fs_id").toVariant().toLongLong();
-                    if (newFsId != 0) {
-                        const QString p = r.value("path").toString().isEmpty()
-                                              ? remotePath
-                                              : r.value("path").toString();
-                        m_fsIdByPath.insert(p, QString::number(newFsId));
-                    }
-                    emit uploadFinished(localPath, remoteDir);
+        const QString uploadId = o.value("uploadid").toString();
+        if (uploadId.isEmpty()) {
+            const int errno_ = o.value("errno").toInt(0);
+            // return_type == 2: the identical file already exists server-side
+            // (rapid upload), so the "upload" is complete without any bytes.
+            if (errno_ == 0 && o.value("return_type").toInt() == 2) {
+                finishUpload(job, QString());
+                return;
+            }
+            // Common errnos: -6 invalid token / missing "netdisk" scope,
+            // 111 expired token, 2 parameter error, 31034 rate limited.
+            finishUpload(job, tr("Baidu Pan upload precreate failed (errno=%1). "
+                                 "Check that the access_token has the \"netdisk\" scope "
+                                 "and that the target folder exists.").arg(errno_));
+            return;
+        }
+
+        job->uploadId  = uploadId;
+        job->metaTries = 0;
+
+        // Parts the server already holds (rapid-upload) need no transfer.
+        for (const QJsonValue &v : o.value("block_list").toArray()) {
+            const QString md5 = v.toString().toLower();
+            for (int i = 0; i < job->partMd5.size(); ++i) {
+                if (!job->partDone[i] && QString::fromLatin1(job->partMd5[i]) == md5) {
+                    job->partDone[i] = true;
+                    job->bytesDone += baiduPartLength(job->size, job->partSize, i);
+                    break;
                 }
-                crReply->deleteLater();
-            });
-        });
+            }
+        }
+        saveResume(job);
+        emit uploadProgress(job->localPath, job->bytesDone, job->size);
+        uploadNextPart(job);
     });
+}
+
+void BaiduPanProvider::uploadNextPart(const std::shared_ptr<UploadJob> &job)
+{
+    if (job->cancelSeq != m_cancelSeq || job->finished)
+        return;
+
+    int index = -1;
+    for (int i = 0; i < job->partDone.size(); ++i) {
+        if (!job->partDone[i]) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0) {                // every part is in: commit the file
+        createUpload(job);
+        return;
+    }
+
+    const qint64 len = baiduPartLength(job->size, job->partSize, index);
+    if (len <= 0) {                 // empty file: nothing to send
+        job->partDone[index] = true;
+        saveResume(job);
+        createUpload(job);
+        return;
+    }
+
+    QFile f(job->localPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        finishUpload(job, tr("Cannot read local file: %1").arg(job->localPath));
+        return;
+    }
+    f.seek(qint64(index) * job->partSize);
+    QByteArray data;
+    while (data.size() < int(len)) {
+        const QByteArray more = f.read(len - data.size());
+        if (more.isEmpty())
+            break;
+        data.append(more);
+    }
+    f.close();
+    if (data.size() != int(len)) {
+        finishUpload(job, tr("Local file changed while uploading: %1").arg(job->localPath));
+        return;
+    }
+
+    QUrl url("https://d.pcs.baidu.com/rest/2.0/pcs/superfile2");
+    QUrlQuery sq;
+    sq.addQueryItem("method", "upload");
+    sq.addQueryItem("access_token", m_token);
+    sq.addQueryItem("type", "tmpfile");
+    sq.addQueryItem("path", job->remotePath);
+    sq.addQueryItem("uploadid", job->uploadId);
+    sq.addQueryItem("partseq", QString::number(index));
+    url.setQuery(sq);
+
+    QNetworkRequest req(url);
+    req.setRawHeader("User-Agent", "pan.baidu.com");
+    req.setTransferTimeout(kBaiduPartTimeout);
+
+    // One part per request (<= 4 MB), so nothing huge ever goes over the wire
+    // in a single short-lived connection.
+    auto *body = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    QHttpPart filePart;
+    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QVariant("form-data; name=\"file\"; filename=\"file\""));
+    filePart.setHeader(QNetworkRequest::ContentTypeHeader,
+                       QVariant("application/octet-stream"));
+    filePart.setBody(data);
+    body->append(filePart);
+
+    QNetworkReply *reply = m_net->post(req, body);
+    body->setParent(reply);
+    trackReply(reply);
+
+    const qint64 base = job->bytesDone;
+    connect(reply, &QNetworkReply::uploadProgress, this,
+            [this, job, base, len](qint64 sent, qint64) {
+        // Real progress: finished parts + bytes of the part in flight.
+        emit uploadProgress(job->localPath, base + qMin(sent, len), job->size);
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, job, index, len]() {
+        untrackReply(reply);
+        const auto netError   = reply->error();
+        const QString netText = reply->errorString();
+        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        reply->deleteLater();
+
+        if (netError == QNetworkReply::OperationCanceledError && m_cancelSeq != job->cancelSeq)
+            return;                 // user cancel: resume file already saved
+        if (job->finished)
+            return;
+
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        const QJsonObject o = doc.object();
+        const int errno_    = o.value("errno").toInt(0);
+        const int errorCode = o.value("error_code").toInt(0);
+        // Reject HTML/plain-text error pages too: an empty body or a JSON
+        // object are the only shapes a successful part upload returns.
+        const bool bodyOk = raw.trimmed().isEmpty() || doc.isObject();
+        const bool ok = (netError == QNetworkReply::NoError) && http == 200
+                        && bodyOk && errno_ == 0 && errorCode == 0;
+        if (ok) {
+            job->partDone[index] = true;
+            job->bytesDone += len;
+            job->partTries = 0;
+            saveResume(job);
+            emit uploadProgress(job->localPath, job->bytesDone, job->size);
+            uploadNextPart(job);
+            return;
+        }
+
+        // An expired/invalid uploadid cannot be resumed part-by-part: drop the
+        // saved session and open a fresh one, once.
+        const bool uploadIdInvalid = (errno_ == 2 || errno_ == -6 || errno_ == 110
+                                      || errorCode == 31066 || errorCode == 31024);
+        if (uploadIdInvalid && !job->restarted) {
+            job->restarted = true;
+            job->uploadId.clear();
+            job->bytesDone = 0;
+            job->partTries = 0;
+            for (int i = 0; i < job->partDone.size(); ++i)
+                job->partDone[i] = false;
+            clearResume(job);
+            precreateUpload(job);
+            return;
+        }
+
+        if (job->partTries < kBaiduPartTries) {
+            const int delayMs = 1000 << qMin(job->partTries, 4);   // 1s .. 16s
+            ++job->partTries;
+            QTimer::singleShot(delayMs, this, [this, job]() { uploadNextPart(job); });
+            return;
+        }
+        finishUpload(job, tr("Baidu Pan upload failed at part %1/%2 after %3 retries "
+                             "(HTTP %4, errno %5, %6).")
+                              .arg(index + 1)
+                              .arg(job->partMd5.size())
+                              .arg(kBaiduPartTries)
+                              .arg(http)
+                              .arg(errno_ != 0 ? errno_ : errorCode)
+                              .arg(netError == QNetworkReply::NoError
+                                       ? tr("server rejected the part") : netText));
+    });
+}
+
+void BaiduPanProvider::createUpload(const std::shared_ptr<UploadJob> &job)
+{
+    if (job->cancelSeq != m_cancelSeq || job->finished)
+        return;
+
+    QUrl url("https://pan.baidu.com/rest/2.0/xpan/file");
+    QUrlQuery q;
+    q.addQueryItem("method", "create");
+    q.addQueryItem("access_token", m_token);
+    url.setQuery(q);
+
+    QJsonArray blocks;
+    for (const QByteArray &md5 : job->partMd5)
+        blocks.append(QString::fromLatin1(md5));
+
+    QUrlQuery form;
+    form.addQueryItem("path", job->remotePath);
+    form.addQueryItem("size", QString::number(job->size));
+    form.addQueryItem("isdir", "0");
+    form.addQueryItem("rtype", "3");
+    form.addQueryItem("uploadid", job->uploadId);
+    form.addQueryItem("block_list",
+        QString::fromUtf8(QJsonDocument(blocks).toJson(QJsonDocument::Compact)));
+
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader,
+                  "application/x-www-form-urlencoded");
+    req.setTransferTimeout(kBaiduMetaTimeout);
+    QNetworkReply *reply = m_net->post(req, form.toString(QUrl::FullyEncoded).toUtf8());
+    trackReply(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, job]() {
+        untrackReply(reply);
+        const auto netError   = reply->error();
+        const QString netText = reply->errorString();
+        const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+
+        if (netError == QNetworkReply::OperationCanceledError && m_cancelSeq != job->cancelSeq)
+            return;
+        if (job->finished)
+            return;
+
+        const int errno_ = o.value("errno").toInt(0);
+        if (netError != QNetworkReply::NoError || errno_ != 0) {
+            if (job->metaTries < kBaiduMetaTries) {
+                ++job->metaTries;
+                QTimer::singleShot(1500 * job->metaTries, this,
+                                   [this, job]() { createUpload(job); });
+                return;
+            }
+            finishUpload(job, tr("Baidu Pan create failed (errno=%1%2).")
+                                  .arg(errno_)
+                                  .arg(netError == QNetworkReply::NoError
+                                           ? QString() : ", " + netText));
+            return;
+        }
+
+        // Cache the new file's fs_id straight from the create response so an
+        // immediate download works without first refreshing the folder.
+        const qint64 newFsId = o.value("fs_id").toVariant().toLongLong();
+        if (newFsId != 0) {
+            const QString p = o.value("path").toString().isEmpty()
+                                  ? job->remotePath : o.value("path").toString();
+            m_fsIdByPath.insert(p, QString::number(newFsId));
+        }
+        finishUpload(job, QString());
+    });
+}
+
+void BaiduPanProvider::finishUpload(const std::shared_ptr<UploadJob> &job, const QString &error)
+{
+    if (job->finished)
+        return;
+    job->finished = true;
+    if (error.isEmpty()) {
+        clearResume(job);
+        emit uploadProgress(job->localPath, job->size, job->size);
+        emit uploadFinished(job->localPath, job->remoteDir);
+    } else {
+        // The resume file is kept on purpose: pressing Retry in the Transfers
+        // panel continues from the finished parts instead of starting over.
+        emit errorOccurred(error);
+    }
 }
 
 void BaiduPanProvider::makeDir(const QString &remoteDir, const QString &name)

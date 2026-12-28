@@ -1,5 +1,4 @@
-﻿#include "imageeditortab.h"
-#include "core/qtcompat.h"
+#include "imageeditortab.h"
 #include "core/i18n.h"
 
 #include <QScrollArea>
@@ -935,12 +934,12 @@ void ImageEditorTab::straighten()
 void ImageEditorTab::flipHorizontal()
 {
     pushUndo();
-    setImage(tpFlipped(m_canvas->image(), Qt::Horizontal));
+    setImage(m_canvas->image().flipped(Qt::Horizontal));
 }
 void ImageEditorTab::flipVertical()
 {
     pushUndo();
-    setImage(tpFlipped(m_canvas->image(), Qt::Vertical));
+    setImage(m_canvas->image().flipped(Qt::Vertical));
 }
 void ImageEditorTab::cropToSelection()
 {

@@ -158,8 +158,18 @@ set(PROJECT_SOURCES
 )
 
 # Windows application icon (compiled from resources/app.rc -> icon.ico).
+# project(... LANGUAGES CXX) does NOT enable the RC language, so without this
+# CMake silently ignores the .rc file and the exe is linked with no icon.
 set(APP_ICON_RESOURCE "")
 if (WIN32)
+    enable_language(RC)
+    # app.rc refers to "icon.ico" by bare name; the resource compiler resolves
+    # that against its include path, not against the .rc file location.
+    if (MSVC)
+        set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} /I${CMAKE_CURRENT_SOURCE_DIR}/resources")
+    else()
+        set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} -I${CMAKE_CURRENT_SOURCE_DIR}/resources")
+    endif()
     set(APP_ICON_RESOURCE "${CMAKE_CURRENT_SOURCE_DIR}/resources/app.rc")
 endif()
 
